@@ -1,0 +1,58 @@
+# 开发日志
+
+每条记录：日期 / 任务 ID / 变更 / 验证 / 已知问题 / 下一步。按实际结果记录，不预填未来完成状态。
+
+## 2026-12-14 · M0-01～M0-03 · 工程初始化
+
+**已完成**
+
+- 创建独立的 Iris 工程骨架，采用 src/ 布局、可选 GUI/dev 依赖、CLI 版本与帮助入口、最小 PySide6 启动窗口。
+- 建立项目总体方案、需求、架构、数据库、AI 检索、UI、版本路线图、开发规范、软著留存说明和架构决策记录。
+- 建立单元测试与未来集成测试、实验、资源目录；明确各阶段验收条件。
+
+**验证记录（当前 Linux 容器，Python 3.13.5；不是目标 Windows 环境）**
+
+| 命令 | 结果 |
+| --- | --- |
+| `python -m pytest -q` | 3 passed（版本、帮助、缺少 PySide6 时的提示） |
+| `PYTHONPATH=src python -m iris --version` | Iris 0.0.1 |
+| `python -m compileall -q src` | 通过语法编译 |
+
+**已知限制**
+
+未定位到用户已有 Iris 本地项目目录；本次建立的是独立初始化工程包，未修改用户原项目。未在 Windows/Python 3.12 安装依赖、运行 GUI 或验证 CUDA；当前容器无 PySide6。未初始化用户本地 Git 仓库、未提交远程仓库；可按 README 操作。所有素材管理与 AI 功能仍待开发。项目代号、软件许可、第三方许可与名称查重尚未确定。技术方案中的 SQLite 向量 BLOB、单写入进程等是建议性细化，后续复核。
+
+**下一步**
+
+M0-04：打开解压后的 Iris 目录，创建 Windows Python 3.12 虚拟环境，验证 GUI 启动与测试，检查 Git 状态并建立初始提交。随后 M1-01：实现安全的素材库创建/打开和 SQLite 初始化，不提前接入 CLIP。
+
+## 2026-12-14 · M0-04 · Windows 工程初始化与环境验证
+
+**工程与环境**
+
+- 核对了 37 个初始化文件，包括 10 份规划文档、包配置、启动入口、测试和资源目录占位文件。README 的 11 个本地链接均有效。
+- 实测系统为 Windows 11 家庭中文版，64 位，内部版本 26300。使用独立 CPython 3.12.10 的 `python.exe -m venv .venv` 创建环境，确认已隔离系统包。环境内 pip 为 25.0.1。
+- 以可编辑方式安装 Iris 0.0.1，先安装开发依赖，再补齐 GUI 依赖。核对安装包的许可元数据，pytest 9.2.0 标注 MIT，PySide6 6.12.1 和 shiboken6 6.12.1 标注 LGPL-3.0-only、GPL-2.0-only 或 GPL-3.0-only。
+- 沿用已初始化的本地 Git 仓库和 `master` 分支。本次工程基线随 `chore: initialize Iris project` 首次提交保存。已核对忽略规则，虚拟环境、测试缓存、字节码和安装元数据均已排除。
+
+**实测结果**
+
+下表中的 `python` 均指项目根目录下的 `.\.venv\Scripts\python.exe`。按表中顺序在新环境中可覆盖缺少 PySide6 的分支。
+
+| 命令或检查 | 结果 |
+| --- | --- |
+| `python -m pip install -e ".[dev]"` 后运行 `python -m pytest -q` | 3 项通过，覆盖版本、帮助和缺少 PySide6 时的提示 |
+| `python -m pip install -e ".[gui,dev]"` 后运行 `python -m pip check` | 安装成功，依赖检查通过，Qt 运行时为 6.12.1 |
+| `python -m pytest -q -rs` | 2 项通过，1 项跳过。已安装 PySide6，缺失依赖用例按设计跳过，该用例在第一轮已通过 |
+| `python -m iris --version`、`.\.venv\Scripts\iris.exe --version` | 两个入口均输出 `Iris 0.0.1` |
+| `python -X utf8 -m iris --help`、`python -m compileall -q src tests` | 中文帮助显示正常，源码与测试编译通过 |
+| `python -m iris` | Windows 检测到标题为 `Iris 0.0.1` 的主窗口，窗口句柄有效且能响应。正常关闭后进程退出码为 0 |
+| Qt 离屏检查 | 主窗口为 1000 × 640，阶段 0 中文提示及版本状态栏可见，窗口可渲染并关闭 |
+
+**问题与处理**
+
+受限终端中的 `py -0p` 未识别解释器，改用 CPython 3.12.10 的完整路径创建环境。本机用户环境中复查确认 `py -3.12` 对应同一解释器。首次安装开发依赖时下载 setuptools 超时，获得网络访问后通过原镜像重试成功。
+
+**下一步**
+
+M0 验收完成。下一里程碑从 M1-01 素材库创建与打开开始，待确认后启动。
