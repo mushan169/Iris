@@ -1,0 +1,4 @@
+name: iris
+dependencies:
+  - python=3.12
+  - pip

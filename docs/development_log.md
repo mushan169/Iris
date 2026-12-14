@@ -56,3 +56,26 @@ M0-04：打开解压后的 Iris 目录，创建 Windows Python 3.12 虚拟环境
 **下一步**
 
 M0 验收完成。下一里程碑从 M1-01 素材库创建与打开开始，待确认后启动。
+
+## 2026-12-14 · M0-05 · 切换到 Conda 开发环境
+
+新增 `environment.yml`，在本机创建 Conda 环境 `iris`（Python 3.12.16、pip 26.2.2）。README 已更新创建、激活和运行方式。Conda 管理解释器和 pip，项目通过 pip 可编辑安装，沿用 `pyproject.toml` 的依赖分组，方便按需安装 Qt。已核对安装包的许可元数据，pytest 9.2.0、PySide6 6.12.1 和 shiboken6 6.12.1 与 M0-04 一致。
+
+**验证记录**
+
+| 命令或检查 | 结果 |
+| --- | --- |
+| `conda env create -f environment.yml` | 创建成功 |
+| `conda run -n iris python -m pip install -e ".[dev]"` 后用该环境的 Python 运行 `-m pytest -q -rs` | 3 项通过，含缺少 PySide6 的提示 |
+| `conda run -n iris python -m pip install -e ".[gui,dev]"` 后执行 `conda activate iris` 和 `python -m pip check` | 依赖检查通过，确认解释器来自该环境，Iris 从本仓库的 `src/iris` 加载 |
+| `python -m iris --version`、`iris --version` | 均输出 `Iris 0.0.1` |
+| `python -m pytest -q -rs` | 2 项通过，已安装 PySide6，缺失依赖用例按设计跳过 |
+| Qt 离屏检查（`QT_QPA_PLATFORM=offscreen`） | 主入口可打开、渲染并关闭 1000 × 640 的主窗口，退出码为 0 |
+
+**问题与处理**
+
+受限终端无法直接启动 `conda.exe`，在本机 PowerShell 中完成创建和激活。首次执行 `conda env create -f environment.yml --offline` 时，缓存缺少所选 Python 和 setuptools 包，去掉 `--offline` 后使用已配置的软件源安装成功。原 `.venv` 保留，已绑定该路径的 IDE 需切换到 `iris`。
+
+**下一步**
+
+M1-01 素材库创建与打开，待确认后启动。

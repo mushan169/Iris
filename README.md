@@ -26,19 +26,29 @@
 | [AGENTS.md](AGENTS.md) | Codex / AI 编程协作约束 |
 | [软著准备](docs/copyright/README.md) | 证据留存和材料规划 |
 
-## Windows 开发环境（PowerShell）
+## Windows 开发环境（Conda + PowerShell）
 
-在 Iris 根目录运行（先安装 Python 3.12；已存在虚拟环境时不需重复创建）：
+安装 Miniconda 或 Anaconda 后，打开支持 Conda 的 PowerShell，在 Iris 根目录执行一次以下命令。如果已有本项目的 `iris` 环境，跳过第一条。
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[gui,dev]"
-.\.venv\Scripts\python.exe -m iris --version
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe -m iris
+conda env create -f environment.yml
+conda run -n iris python -m pip install -e ".[gui,dev]"
 ```
 
-也可仅安装 `.[dev]` 运行不需要 Qt 的单元测试。当前 GUI 仅为启动骨架；无素材导入或 AI 功能。暂不安装 PyTorch/CUDA/FAISS，V0.3 再按实际兼容性选型。
+Conda 根据 [environment.yml](environment.yml) 安装 Python 3.12 和 pip。pip 按 [pyproject.toml](pyproject.toml) 中的声明安装项目及依赖。只运行无 Qt 的单元测试时，可将安装命令中的 `.[gui,dev]` 换成 `.[dev]`。
+
+日常开发时，在新终端激活环境后即可运行测试或启动应用。
+
+```powershell
+conda activate iris
+python -m iris --version
+python -m pytest -q
+python -m iris
+```
+
+若终端未启用 Conda 激活功能，可直接运行 `conda run -n iris python -m pytest -q` 或 `conda run -n iris python -m iris`。IDE 请选择 Conda 环境 `iris` 的解释器，避免继续使用旧的 `.venv`。
+
+当前 GUI 仅为启动骨架，无素材导入或 AI 功能。暂不安装 PyTorch/CUDA/FAISS，V0.3 再按实际兼容性选型。
 
 首次建立 Git 仓库时（已有仓库请跳过 `git init`，检查差异后再提交）：
 
