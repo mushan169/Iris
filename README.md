@@ -2,7 +2,7 @@
 
 面向绘画学习者、插画师和视觉创作者的本地优先桌面素材管理工具。
 
-**当前进度为 M1-01。** Python 服务已支持创建、校验与重新打开本地素材库。桌面端仍为启动窗口，导入、浏览和智能检索待开发。
+**当前进度为 M1-02。** Python 服务已支持建库、打开、图片检查、导入登记和精确查重。桌面端仍为启动窗口，原图复制、批量导入和浏览待开发。
 
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
@@ -42,7 +42,7 @@ conda env create -f environment.yml
 conda run -n iris python -m pip install -e ".[gui,dev]"
 ```
 
-Conda 根据 [environment.yml](environment.yml) 安装 Python 3.12 和 pip。pip 按 [pyproject.toml](pyproject.toml) 中的声明安装项目及依赖。只运行无 Qt 的单元测试时，可将安装命令中的 `.[gui,dev]` 换成 `.[dev]`。
+Conda 根据 [environment.yml](environment.yml) 安装 Python 3.12 和 pip。pip 按 [pyproject.toml](pyproject.toml) 中的声明安装项目及依赖。从 M1-01 更新时，重新运行上面的 pip 命令即可安装 Pillow。只运行无 Qt 的测试时，可将安装命令中的 `.[gui,dev]` 换成 `.[dev]`。
 
 日常开发时，在新终端激活环境后即可运行测试或启动应用。
 
@@ -81,10 +81,41 @@ with TemporaryDirectory() as folder:
 
 无效路径、非空建库目标和损坏的库会触发 `iris.domain.library.LibraryError`。不支持的版本会触发其子类 `UnsupportedVersionError`。具体格式与检查规则见[数据库设计](docs/database_design.md)。
 
+首次打开 M1-01 的旧库会将原数据库备份到库内 `backups/`，再把 SQLite 结构升级到第 2 版。库 UUID 和 `library.json` 格式版本保持为原值。旧版程序只支持第 1 版数据库。
+
+## 检查图片和登记导入
+
+`AssetService.inspect(path)` 只读检查静态 JPEG、PNG、WebP、BMP 图片。格式取决于文件内容。相同文件改名后仍会命中同一 SHA-256，重新编码或修改内嵌信息可能产生不同指纹。
+
+下面的示例在临时库里登记同一张合成图片两次，演示并发任务如何共享一条待处理记录。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+from iris.services import AssetService, LibraryService
+
+with TemporaryDirectory() as folder:
+    source = Path(folder) / "色块.png"
+    Image.new("RGB", (32, 24), "purple").save(source)
+    service = AssetService(LibraryService().create(Path(folder) / "测试.irislib"))
+    info = service.inspect(source)
+    first = service.prepare_import(source)
+    second = service.prepare_import(source)
+    assert first.operation.id == second.operation.id
+    assert service.find_by_sha256(info.sha256) is None
+    print(info.format, first.status, second.status)
+```
+
+`prepare_import` 会写入数据库。`reserved` 表示本次获得导入任务，`in_progress` 表示已有任务，`duplicate` 表示复用已完成且原图校验通过的素材。可用 `pending_imports()` 查看待处理任务。检查单个文件时直接调用 `inspect` 即可。
+
+目前由调用方负责按约定放置库内原图。`complete_import(operation_id)` 复核文件成功后才让素材可见。`fail_import(operation_id, "copy_failed")` 保留失败记录，重新登记可重试。M1-03 将接入暂存复制和中断恢复。
+
 ## 开发流程
 
 默认分支为 `main`。开始工作前，在工作区干净的 `main` 上执行 `git pull --ff-only` 同步远端。提交前用 `git diff --cached` 核对暂存内容，确保不包含个人素材、模型权重、数据库或密钥。
 
 阅读需求和里程碑 → 定义单个可验收任务 → 编写实现与测试 → 本地验证 → 更新文档及日志 → Git 提交。不要一次实现所有功能。
 
-下一任务为 M1-02，涵盖资产仓储、导入操作日志、格式检查和 SHA-256 精确去重。详见[迭代路线](docs/roadmap.md)。
+下一任务为 M1-03，涵盖暂存复制、异常恢复、批量导入、进度和取消。详见[迭代路线](docs/roadmap.md)。

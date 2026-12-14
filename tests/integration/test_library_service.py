@@ -43,7 +43,7 @@ def test_create_and_reopen_library(tmp_path: Path) -> None:
     assert manifest["format_version"] == 1
     uri = (root / "library.db").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
         rows = db.execute("SELECT library_id FROM library_metadata").fetchall()
         assert rows == [(str(library.id),)]
     assert LibraryService().open(root) == library
@@ -156,3 +156,13 @@ def test_metadata_view_cannot_replace_the_identity_table(library_root: Path) -> 
         db.execute("CREATE VIEW library_metadata AS SELECT * FROM original")
     with pytest.raises(LibraryError):
         LibraryService().open(library_root)
+
+
+def test_unknown_wal_database_does_not_create_sidecars(library_root: Path) -> None:
+    with closing(sqlite3.connect(library_root / "library.db", autocommit=True)) as db:
+        assert db.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        db.execute("PRAGMA user_version = 99")
+    before = snapshot(library_root)
+    with pytest.raises(UnsupportedVersionError):
+        LibraryService().open(library_root)
+    assert snapshot(library_root) == before

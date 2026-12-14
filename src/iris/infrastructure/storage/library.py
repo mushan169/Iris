@@ -4,8 +4,11 @@ import json
 import os
 import sqlite3
 import stat
-from contextlib import ExitStack, suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
+from time import monotonic, sleep
+from typing import BinaryIO
 from uuid import UUID
 
 from iris.domain.library import Library, LibraryError
@@ -24,6 +27,8 @@ MAX_MANIFEST_BYTES = 64 * 1024
 
 
 def _check_root(root: Path) -> None:
+    if not root.is_absolute() or ".." in root.parts:
+        raise LibraryError("素材库根目录无效。")
     if root.drive.startswith(("\\\\?\\", "\\\\.\\")):
         raise LibraryError("请选择普通文件系统目录。")
     for path in (*reversed(root.parents), root):
@@ -54,9 +59,8 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
-def _read_manifest(root: Path) -> Library:
-    with (root / "library.json").open("rb") as stream:
-        data = stream.read(MAX_MANIFEST_BYTES + 1)
+def _read_manifest(root: Path, stream: BinaryIO) -> Library:
+    data = stream.read(MAX_MANIFEST_BYTES + 1)
     if len(data) > MAX_MANIFEST_BYTES:
         raise LibraryError("素材库标识文件过大。")
     try:
@@ -92,6 +96,58 @@ def _write_new(path: Path, data: bytes, rollback: ExitStack) -> None:
         os.fsync(stream.fileno())
 
 
+def check_file(path: Path) -> None:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise LibraryError("素材库文件必须为独立的普通文件。")
+
+
+def _lock_manifest(stream: BinaryIO) -> None:
+    """Serialize checks and transactions per library until the handle closes."""
+    if os.name == "nt":
+        import msvcrt
+    else:
+        import fcntl
+
+    deadline = monotonic() + 5
+    while True:
+        try:
+            if os.name == "nt":
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except (PermissionError, BlockingIOError) as exc:
+            if monotonic() >= deadline:
+                raise LibraryError("素材库正忙，请稍后重试。") from exc
+            sleep(0.01)
+
+
+@contextmanager
+def library_access(root: Path) -> Iterator[Library]:
+    """Check sidecars only after any active Iris writer has closed its transaction."""
+    _check_root(root)
+    for relative in DIRECTORIES:
+        path = root / relative
+        if path.is_symlink() or path.is_junction() or not path.is_dir():
+            raise LibraryError(f"素材库目录缺失或不安全：{relative}。")
+    for filename in ("library.json", "library.db"):
+        check_file(root / filename)
+    with (root / "library.json").open("rb") as stream:
+        _lock_manifest(stream)
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = root / ("library.db" + suffix)
+            if sidecar.exists() or sidecar.is_symlink():
+                raise LibraryError("数据库存在事务或共享文件，请先确认素材库已正常关闭。")
+        yield _read_manifest(root, stream)
+
+
+def check_asset_file(path: Path) -> None:
+    """Check the generated hash directory and file before decoding an original."""
+    _check_root(path.parent)
+    check_file(path)
+
+
 class LocalLibraryStore:
     def create(self, library: Library) -> None:
         root = library.root
@@ -118,22 +174,8 @@ class LocalLibraryStore:
 
     def load(self, root: Path) -> Library:
         try:
-            _check_root(root)
-            for relative in DIRECTORIES:
-                path = root / relative
-                if path.is_symlink() or path.is_junction() or not path.is_dir():
-                    raise LibraryError(f"素材库目录缺失或不安全：{relative}。")
-            for filename in ("library.json", "library.db"):
-                info = (root / filename).lstat()
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    raise LibraryError(f"素材库文件必须为独立的普通文件：{filename}。")
-
-            library = _read_manifest(root)
-            for suffix in ("-journal", "-wal", "-shm"):
-                sidecar = root / ("library.db" + suffix)
-                if sidecar.exists() or sidecar.is_symlink():
-                    raise LibraryError("数据库存在事务或共享文件，请先确认素材库已正常关闭。")
-            verify_database(root / "library.db", library.id)
-            return library
+            with library_access(root) as library:
+                verify_database(root / "library.db", library.id)
+                return library
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise LibraryError("无法读取素材库，请检查文件完整性和读取权限。") from exc

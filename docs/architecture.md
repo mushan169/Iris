@@ -15,12 +15,13 @@
 
 ## 2. 应用服务设计
 
-- LibraryService 已实现 `create` 和 `open`。服务使用领域层的 `LibraryStore` 协议，默认由 `LocalLibraryStore` 负责目录、标识文件和 SQLite 校验。每次调用返回不可变的 `Library`，连接在当前线程内关闭，便于整体移动目录。持续写入会话与写锁留待接入资产写入时实现。
+- LibraryService 已实现 `create` 和 `open`。服务使用领域层的 `LibraryStore` 协议，默认由 `LocalLibraryStore` 负责目录、标识文件、SQLite 校验与旧库迁移。每次调用返回不可变的 `Library`。
+- AssetService 通过 `AssetRepository` 协议调用 `SQLiteAssetRepository`。Pillow 解码和 SHA-256 计算在数据库事务外完成。登记时以一笔事务保存资产及待办日志，完成前复核原图，在另一笔事务中更新日志并发布资产。可按 UUID 或 SHA-256 查询已发布资产。
 
 以下服务待实现。
 
 - ImportService：submit(paths, folder_id)、进度、取消、重试、去重策略。
-- AssetService：list(filter, sort, page)、update_metadata、soft_delete/restore/purge。
+- AssetService 后续增加分页列表、元数据编辑、回收站和恢复。
 - FolderService / TagService：组织关系管理、禁止循环层级。
 - SearchService：普通过滤、语义检索、以图搜图；统一返回资产 ID 与可选分数。
 - EmbeddingService：按模型版本进行编码、增量索引和重建；向量不与资产 CRUD 强耦合。
@@ -34,6 +35,8 @@
 
 SQLite 每线程独立连接，启用外键和 busy_timeout；写操作经统一协调器，事务保持短小。WAL 可在本地磁盘验证后启用，不把 WAL 数据库放在不可靠网络盘。日志不记录敏感路径和全文元数据（默认）。
 
+M1-02 按库协调短事务。各进程先锁定只读打开的 `library.json`，再检查数据库旁文件，防止将其他 Iris 进程正在使用的回滚日志当作异常残留。Windows 使用字节锁，其他平台使用 `flock`。等待上限为 5 秒。当前线程每次新建连接，在写事务中复核库 UUID 和版本，关闭连接后释放文件锁。解码、计算哈希和等待文件落盘期间均不持有锁。
+
 ## 4. 健壮性
 
 数据库与磁盘无法共享原子事务：导入使用 staging + 持久化操作记录；崩溃后按记录恢复。备份先暂停写入，通过 SQLite backup API 获取一致快照，复制核心文件并校验；恢复到新目录，不直接覆盖当前库。派生数据可清理重建。
@@ -46,4 +49,4 @@ AI 为可选依赖，在首次使用时延迟导入。检测 CPU/CUDA，失败�
 
 ## 6. 依赖与发布
 
-阶段 0 只声明可选 GUI/dev 依赖；V0.1 添加 Pillow，V0.3 单独验证 Python、PyTorch、CUDA、模型兼容性并锁定版本。安装包优先 PyInstaller onedir（待测试），模型权重不与基础包捆绑。第三方许可和产品许可发布前审核。
+M1-02 使用 Pillow 检查图片，GUI 和开发工具沿用可选依赖。V0.3 单独验证 Python、PyTorch、CUDA、模型兼容性并锁定版本。安装包优先 PyInstaller onedir（待测试），模型权重不与基础包捆绑。第三方许可和产品许可发布前审核。

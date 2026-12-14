@@ -4,9 +4,10 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
+from PIL import Image
 
 from iris.domain.library import Library, LibraryError
-from iris.services import LibraryService
+from iris.services import AssetService, LibraryService
 
 
 def test_two_creators_cannot_overwrite_each_other(tmp_path: Path) -> None:
@@ -121,6 +122,22 @@ def test_reject_redirected_thumbnail_directory(tmp_path: Path) -> None:
     with pytest.raises(LibraryError):
         LibraryService().open(root)
     assert (original / "small").is_dir()
+
+
+def test_reject_linked_asset_subdirectory(tmp_path: Path) -> None:
+    library = LibraryService().create(tmp_path / "redirect.irislib")
+    source = tmp_path / "test.png"
+    Image.new("RGB", (4, 5)).save(source)
+    service = AssetService(library)
+    pending = service.prepare_import(source).operation
+    original = library.root / pending.target_path
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / original.name).write_bytes(source.read_bytes())
+    _link_directory(outside, original.parent)
+    with pytest.raises(LibraryError):
+        service.complete_import(pending.id)
+    assert service.get_asset(pending.asset.id) is None
 
 
 @pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
