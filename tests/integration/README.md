@@ -1,3 +1,5 @@
 在 Conda `iris` 环境运行 `python -m pytest -q tests/integration -rs`。M1-01 使用 `tmp_path` 验证素材库创建、移动、格式与数据库检查、并发创建和写入失败回滚。Windows 链接测试需要临时目录允许创建 NTFS 联接和硬链接。禁止操作真实素材库。
 
 M1-02 使用合成图片验证资产登记、并发查重、完成与失败状态、旧库迁移及回滚。测试在临时目录模拟最终文件落盘。格式和损坏图片用例见 [test_images.py](../unit/test_images.py)。
+
+M1-03 在 [test_imports.py](test_imports.py) 中实际复制合成图片，验证递归导入、查重、后台进度、取消、写入失败与重试。[test_import_recovery.py](test_import_recovery.py) 覆盖暂存和发布后的中断、整库移动、并发开库、目标冲突和恢复幂等性。[test_library_safety.py](test_library_safety.py) 另检查重定向暂存目录和原图目录不会向库外写入。

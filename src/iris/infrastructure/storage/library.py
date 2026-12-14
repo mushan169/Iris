@@ -26,7 +26,7 @@ DIRECTORIES = (
 MAX_MANIFEST_BYTES = 64 * 1024
 
 
-def _check_root(root: Path) -> None:
+def check_directory_path(root: Path) -> None:
     if not root.is_absolute() or ".." in root.parts:
         raise LibraryError("素材库根目录无效。")
     if root.drive.startswith(("\\\\?\\", "\\\\.\\")):
@@ -77,7 +77,7 @@ def _read_manifest(root: Path, stream: BinaryIO) -> Library:
         raise LibraryError("无法解析素材库标识文件 library.json。") from exc
 
 
-def _undo_creation(path: Path, created: os.stat_result) -> None:
+def undo_creation(path: Path, created: os.stat_result) -> None:
     # Leave replaced files and non-empty directories for the owner to inspect.
     with suppress(OSError):
         if not os.path.samestat(path.lstat(), created):
@@ -90,7 +90,7 @@ def _undo_creation(path: Path, created: os.stat_result) -> None:
 
 def _write_new(path: Path, data: bytes, rollback: ExitStack) -> None:
     with path.open("xb") as stream:
-        rollback.callback(_undo_creation, path, os.fstat(stream.fileno()))
+        rollback.callback(undo_creation, path, os.fstat(stream.fileno()))
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
@@ -102,8 +102,12 @@ def check_file(path: Path) -> None:
         raise LibraryError("素材库文件必须为独立的普通文件。")
 
 
-def _lock_manifest(stream: BinaryIO) -> None:
-    """Serialize checks and transactions per library until the handle closes."""
+class LibraryBusyError(LibraryError):
+    """Another process or thread holds the requested library lock."""
+
+
+def _lock_file(fd: int, *, wait: bool = True) -> None:
+    """Hold an exclusive advisory lock until the descriptor is closed."""
     if os.name == "nt":
         import msvcrt
     else:
@@ -113,20 +117,20 @@ def _lock_manifest(stream: BinaryIO) -> None:
     while True:
         try:
             if os.name == "nt":
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             else:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return
         except (PermissionError, BlockingIOError) as exc:
-            if monotonic() >= deadline:
-                raise LibraryError("素材库正忙，请稍后重试。") from exc
+            if not wait or monotonic() >= deadline:
+                raise LibraryBusyError("素材库正忙，请稍后重试。") from exc
             sleep(0.01)
 
 
 @contextmanager
 def library_access(root: Path) -> Iterator[Library]:
     """Check sidecars only after any active Iris writer has closed its transaction."""
-    _check_root(root)
+    check_directory_path(root)
     for relative in DIRECTORIES:
         path = root / relative
         if path.is_symlink() or path.is_junction() or not path.is_dir():
@@ -134,7 +138,7 @@ def library_access(root: Path) -> Iterator[Library]:
     for filename in ("library.json", "library.db"):
         check_file(root / filename)
     with (root / "library.json").open("rb") as stream:
-        _lock_manifest(stream)
+        _lock_file(stream.fileno())
         for suffix in ("-journal", "-wal", "-shm"):
             sidecar = root / ("library.db" + suffix)
             if sidecar.exists() or sidecar.is_symlink():
@@ -142,9 +146,28 @@ def library_access(root: Path) -> Iterator[Library]:
         yield _read_manifest(root, stream)
 
 
+@contextmanager
+def import_access(library: Library, *, wait: bool = True) -> Iterator[None]:
+    """Keep recovery and file publication mutually exclusive across processes."""
+    root = library.root
+    check_directory_path(root)
+    manifest = root / "library.json"
+    check_file(manifest)
+    # Leave the short database lock available. Windows locks a separate byte
+    # beyond the manifest, while flock can lock the directory itself on POSIX.
+    fd = os.open(manifest if os.name == "nt" else root, os.O_RDONLY)
+    try:
+        if os.name == "nt":
+            os.lseek(fd, MAX_MANIFEST_BYTES + 1, os.SEEK_SET)
+        _lock_file(fd, wait=wait)
+        yield
+    finally:
+        os.close(fd)
+
+
 def check_asset_file(path: Path) -> None:
     """Check the generated hash directory and file before decoding an original."""
-    _check_root(path.parent)
+    check_directory_path(path.parent)
     check_file(path)
 
 
@@ -152,12 +175,12 @@ class LocalLibraryStore:
     def create(self, library: Library) -> None:
         root = library.root
         try:
-            _check_root(root)
+            check_directory_path(root)
             manifest = _manifest_bytes(library)
             with ExitStack() as rollback:
                 if not root.exists():
                     root.mkdir(parents=True)
-                    rollback.callback(_undo_creation, root, root.lstat())
+                    rollback.callback(undo_creation, root, root.lstat())
                 if not root.is_dir() or any(root.iterdir()):
                     raise LibraryError("请选择空目录或尚未创建的目录。")
 
@@ -165,7 +188,7 @@ class LocalLibraryStore:
                 for relative in DIRECTORIES:
                     path = root / relative
                     path.mkdir()
-                    rollback.callback(_undo_creation, path, path.lstat())
+                    rollback.callback(undo_creation, path, path.lstat())
                 _write_new(root / "library.db", initial_database(library.id), rollback)
                 _write_new(root / "library.json", manifest, rollback)
                 rollback.pop_all()

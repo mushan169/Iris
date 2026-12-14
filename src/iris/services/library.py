@@ -1,10 +1,12 @@
 """Create and reopen portable Iris libraries."""
 
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
 from iris.domain.library import Library, LibraryError, LibraryStore
 from iris.infrastructure.storage.library import LocalLibraryStore
+from iris.services.imports import ImportResult, ImportService
 
 
 def _root_path(root: str | Path) -> Path:
@@ -29,6 +31,14 @@ class LibraryService:
         self._store.create(library)
         return library
 
-    def open(self, root: str | Path) -> Library:
-        """Verify an existing library without holding an open database handle."""
-        return self._store.load(_root_path(root))
+    def open(
+        self, root: str | Path, *, on_recovery: Callable[[ImportResult], None] | None = None
+    ) -> Library:
+        """Verify the library and reconcile unfinished local file operations."""
+        library = self._store.load(_root_path(root))
+        if isinstance(self._store, LocalLibraryStore):
+            results = ImportService(library).recover_pending()
+            if on_recovery is not None:
+                for result in results:
+                    on_recovery(result)
+        return library

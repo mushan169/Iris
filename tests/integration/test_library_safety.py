@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from iris.domain.library import Library, LibraryError
-from iris.services import AssetService, LibraryService
+from iris.services import AssetService, ImportService, LibraryService
 
 
 def test_two_creators_cannot_overwrite_each_other(tmp_path: Path) -> None:
@@ -138,6 +138,24 @@ def test_reject_linked_asset_subdirectory(tmp_path: Path) -> None:
     with pytest.raises(LibraryError):
         service.complete_import(pending.id)
     assert service.get_asset(pending.asset.id) is None
+
+
+@pytest.mark.parametrize("redirect", ["staging", "target"])
+def test_import_never_writes_through_linked_directory(tmp_path: Path, redirect: str) -> None:
+    library = LibraryService().create(tmp_path / "guard.irislib")
+    source = tmp_path / "reference.png"
+    Image.new("RGB", (8, 5)).save(source)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if redirect == "staging":
+        directory = library.root / "staging"
+        directory.rename(tmp_path / "saved")
+    else:
+        directory = library.root / AssetService.inspect(source).relative_path.parent
+    _link_directory(outside, directory)
+    result = ImportService(library).import_file(source)
+    assert result.status == "failed"
+    assert not any(outside.iterdir())
 
 
 @pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])

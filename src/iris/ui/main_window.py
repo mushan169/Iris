@@ -16,7 +16,7 @@ class MainWindow(QMainWindow):
         label = QLabel(
             "Iris · 智能视觉资产管理系统\n\n"
             "M1 · 基础素材管理\n"
-            "目前可通过 Python 接口创建和打开素材库"
+            "目前可通过 Python 接口创建素材库和批量导入图片"
         )
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(label)

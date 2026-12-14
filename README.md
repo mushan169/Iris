@@ -2,7 +2,7 @@
 
 面向绘画学习者、插画师和视觉创作者的本地优先桌面素材管理工具。
 
-**当前进度为 M1-02。** Python 服务已支持建库、打开、图片检查、导入登记和精确查重。桌面端仍为启动窗口，原图复制、批量导入和浏览待开发。
+**当前进度为 M1-03。** Python 服务支持建库、打开、批量导入、精确查重、进度反馈和取消。重新开库时会检查中断的导入。桌面端仍为启动窗口。
 
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
@@ -83,6 +83,43 @@ with TemporaryDirectory() as folder:
 
 首次打开 M1-01 的旧库会将原数据库备份到库内 `backups/`，再把 SQLite 结构升级到第 2 版。库 UUID 和 `library.json` 格式版本保持为原值。旧版程序只支持第 1 版数据库。
 
+## 批量导入图片
+
+使用 `ImportService(library)` 导入单个文件、多个文件或整个文件夹。`import_file(path)` 返回单项结果，`import_paths(paths)` 同步返回批次报告，`submit(paths)` 在后台执行并返回 `Future`。以下示例会生成两份内容相同的测试图，临时库中只保留一份原图。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+
+from PIL import Image
+from iris.services import ImportService, LibraryService
+
+with TemporaryDirectory() as folder:
+    base = Path(folder)
+    source = base / "参考图"
+    source.mkdir()
+    image = source / "光影.png"
+    Image.new("RGB", (32, 24), "orange").save(image)
+    copy = base / "改名.png"
+    copy.write_bytes(image.read_bytes())
+    library = LibraryService().create(base / "练习.irislib")
+    stop = Event()
+    job = ImportService(library).submit(
+        [source, copy],
+        cancel=stop,
+        on_progress=lambda p: print(p.processed, p.total, p.result.status),
+    )
+    report = job.result(timeout=30)
+    assert [r.status for r in report.results] == ["imported", "duplicate"]
+```
+
+- 文件夹会递归扫描，跳过识别出的素材库、目录联接和链接目录。逐项报告 `imported`（成功）、`duplicate`（复用）、`in_progress`（已有待办）、`failed`（失败）或 `cancelled`（取消）。损坏图片会返回 `invalid_image`，其余文件继续处理。
+- 在任务完成前调用 `stop.set()` 请求取消。扫描目录、切换文件和分块复制时会检查请求。已经发布的原图会完成登记。`report.cancelled` 表示批次是否提前停止，`report.results` 只含已处理项。用新的 `Event` 重试同一批次可复用已完成的素材。
+- `submit` 的进度回调在工作线程执行。上例在命令行等待结果，Qt 界面应通过信号接收进度和完成通知，避免在界面线程等待 `job.result()`。
+
+重新打开本地库时，`LibraryService().open(root, on_recovery=print)` 可查看每条恢复结果。也可调用 `ImportService(library).recover_pending()`。恢复成功返回 `recovered`。发生冲突时请先保留现场并查看 `result.error`。`recovery_pending` 表示尚未确认完成，可在排除文件占用等问题后再次恢复。详见[中断恢复规则](docs/database_design.md)。
+
 ## 检查图片和登记导入
 
 `AssetService.inspect(path)` 只读检查静态 JPEG、PNG、WebP、BMP 图片。格式取决于文件内容。相同文件改名后仍会命中同一 SHA-256，重新编码或修改内嵌信息可能产生不同指纹。
@@ -110,7 +147,7 @@ with TemporaryDirectory() as folder:
 
 `prepare_import` 会写入数据库。`reserved` 表示本次获得导入任务，`in_progress` 表示已有任务，`duplicate` 表示复用已完成且原图校验通过的素材。可用 `pending_imports()` 查看待处理任务。检查单个文件时直接调用 `inspect` 即可。
 
-目前由调用方负责按约定放置库内原图。`complete_import(operation_id)` 复核文件成功后才让素材可见。`fail_import(operation_id, "copy_failed")` 保留失败记录，重新登记可重试。M1-03 将接入暂存复制和中断恢复。
+`prepare_import` 仅用于底层登记。实际导入直接调用 `ImportService`，它会自行登记、暂存复制、校验并调用 `complete_import`。只有最终原图通过复核，素材才会出现在查询结果中。仅登记且没有写入文件的任务会在重开库时标记为 `missing_payload`。
 
 ## 开发流程
 
@@ -118,4 +155,4 @@ with TemporaryDirectory() as folder:
 
 阅读需求和里程碑 → 定义单个可验收任务 → 编写实现与测试 → 本地验证 → 更新文档及日志 → Git 提交。不要一次实现所有功能。
 
-下一任务为 M1-03，涵盖暂存复制、异常恢复、批量导入、进度和取消。详见[迭代路线](docs/roadmap.md)。
+下一任务为 M1-04，涵盖缩略图缓存、Qt 列表模型、网格展示和原图预览。详见[迭代路线](docs/roadmap.md)。
