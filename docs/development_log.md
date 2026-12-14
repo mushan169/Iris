@@ -79,3 +79,23 @@ M0 验收完成。下一里程碑从 M1-01 素材库创建与打开开始，待�
 **下一步**
 
 M1-01 素材库创建与打开，待确认后启动。
+
+## 2026-12-14 · M0-06 · 首次推送至 GitHub
+
+将本地 `master` 改名为 `main`，与 [mushan169/Iris](https://github.com/mushan169/Iris) 的默认分支一致。保留初始提交 `9093e80`，将 Conda 环境定义和配套文档提交为 `158b5a4`。README 改用克隆和同步步骤。
+
+**验证记录**
+
+| 命令或检查 | 结果 |
+| --- | --- |
+| Conda `iris` 环境下的 `python -m iris --version` 和 `python -m pytest -q -rs` | Iris 0.0.1，2 项通过，已安装 PySide6，缺失依赖用例按设计跳过 |
+| `git push --set-upstream origin main` | 首次推送成功，本地 `main` 跟踪 `origin/main` |
+| `git ls-remote --symref origin HEAD refs/heads/main` | 首次推送后，远端 HEAD 指向 `main`，提交号与本地 `158b5a4` 一致 |
+
+**问题与处理**
+
+本机 Git 全局代理与 Windows 当前代理不一致，已在此仓库的本地配置中为 GitHub 指定可用代理，并通过 Git Credential Manager 完成登录。代理配置和编辑器个人设置均未提交。
+
+**下一步**
+
+M1-01 素材库创建与打开，待确认后启动。

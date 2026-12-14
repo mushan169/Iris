@@ -28,6 +28,13 @@
 
 ## Windows 开发环境（Conda + PowerShell）
 
+首次获取项目时，在准备存放代码的目录中克隆 [Iris 仓库](https://github.com/mushan169/Iris)。已有本地仓库可直接进入项目根目录。
+
+```powershell
+git clone https://github.com/mushan169/Iris.git
+Set-Location Iris
+```
+
 安装 Miniconda 或 Anaconda 后，打开支持 Conda 的 PowerShell，在 Iris 根目录执行一次以下命令。如果已有本项目的 `iris` 环境，跳过第一条。
 
 ```powershell
@@ -50,16 +57,9 @@ python -m iris
 
 当前 GUI 仅为启动骨架，无素材导入或 AI 功能。暂不安装 PyTorch/CUDA/FAISS，V0.3 再按实际兼容性选型。
 
-首次建立 Git 仓库时（已有仓库请跳过 `git init`，检查差异后再提交）：
-
-```powershell
-git init
-git status
-git add .
-git commit -m "chore: initialize Iris project"
-```
-
 ## 开发流程
+
+默认分支为 `main`。开始工作前，在工作区干净的 `main` 上执行 `git pull --ff-only` 同步远端。提交前用 `git diff --cached` 核对暂存内容，确保不包含个人素材、模型权重、数据库或密钥。
 
 阅读需求和里程碑 → 定义单个可验收任务 → 编写实现与测试 → 本地验证 → 更新文档及日志 → Git 提交。不要一次实现所有功能。
 
