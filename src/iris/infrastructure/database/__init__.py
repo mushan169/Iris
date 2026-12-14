@@ -1,1 +1,1 @@
-"""infrastructure/database package; implementation planned in the roadmap."""
+"""SQLite schema migrations and database verification."""

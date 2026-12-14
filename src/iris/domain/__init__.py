@@ -1,1 +1,1 @@
-"""domain package; implementation planned in the roadmap."""
+"""Domain entities, rules and persistence contracts."""

@@ -99,3 +99,34 @@ M1-01 素材库创建与打开，待确认后启动。
 **下一步**
 
 M1-01 素材库创建与打开，待确认后启动。
+
+## 2026-12-14 · M1-01 · 创建与打开本地素材库
+
+**变更**
+
+- `iris.services.LibraryService` 提供 `create` 和 `open`。库的位置由调用路径确定，整库移动后保留名称和 UUID。README 增加可运行示例，启动窗口显示当前功能入口。
+- 在领域层定义 `Library` 和 `LibraryStore`。本地存储实现独占创建目录与文件，最后写入清单，写入失败时按文件身份回滚。SQLite 迁移 `0 → 1` 仅建立库身份表，打开时只读核对版本、完整性和清单 UUID。
+- 新增 `tests/integration/test_library_service.py` 和 `test_library_safety.py`，同步数据库设计、架构、需求、路线图与更新记录。
+
+**验证记录**
+
+在 Windows 11、Conda `iris`、Python 3.12.16、SQLite 3.54.1 下使用临时目录验证。
+
+| 命令或检查 | 结果 |
+| --- | --- |
+| `git pull --ff-only` | 开始时已与 `origin/main` 同步，基线为 `009a879` |
+| `python -X utf8 -m pytest -q -rs` | 29 项通过，其中 27 项为素材库集成测试。已安装 PySide6，缺少 GUI 依赖的 1 项用例按设计跳过 |
+| 两个独立 Python 进程同时创建同一素材库 | 5 轮均只有一个成功，重开后的 UUID 与成功创建的库一致 |
+| README 临时库示例及本地文档链接检查 | 创建、改名、重开后输出 `光影参考 1`，链接有效 |
+| `python -X utf8 -m compileall -q src tests`、`python -X utf8 -m iris --version` | 编译通过，版本输出为 `Iris 0.0.1` |
+| Qt 离屏检查 | 主窗口显示 M1 与 Python 接口提示，渲染、关闭正常 |
+
+**问题与处理**
+
+- `python -X utf8 -m pytest -q -k "duplicate_version_field or metadata_view"` 最初有 2 项失败。JSON 解析保留了最后一个同名版本字段，数据库查询也能从同名视图读出 UUID。现已拒绝重复键并核对身份表类型，两项回归测试通过。
+- 受限终端无法创建 NTFS 联接和硬链接。在本机临时目录复测，路径联接和核心文件硬链接保护均通过。
+- 当前打开操作仅校验已关闭的库。遇到事务旁文件或残缺目录时保留原状并报告错误。持续写入、异常中断恢复和桌面端选库仍待后续实现。
+
+**下一步**
+
+M1-02 资产仓储、导入操作日志、格式检查和 SHA-256 精确去重。

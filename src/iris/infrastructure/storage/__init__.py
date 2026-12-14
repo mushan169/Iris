@@ -1,1 +1,1 @@
-"""infrastructure/storage package; implementation planned in the roadmap."""
+"""On-disk library layout and file operations."""

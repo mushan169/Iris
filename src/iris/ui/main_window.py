@@ -1,4 +1,4 @@
-"""Stage-zero GUI smoke window; no asset management functionality yet."""
+"""Iris desktop startup window."""
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget
@@ -13,7 +13,11 @@ class MainWindow(QMainWindow):
         self.resize(1000, 640)
         central = QWidget()
         layout = QVBoxLayout(central)
-        label = QLabel("Iris · 智能视觉资产管理系统\n\n阶段 0：工程初始化\n素材库与 AI 检索尚未实现")
+        label = QLabel(
+            "Iris · 智能视觉资产管理系统\n\n"
+            "M1 · 基础素材管理\n"
+            "目前可通过 Python 接口创建和打开素材库"
+        )
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(label)
         self.setCentralWidget(central)

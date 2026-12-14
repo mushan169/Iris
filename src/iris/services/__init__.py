@@ -1,1 +1,5 @@
-"""services package; implementation planned in the roadmap."""
+"""Application services for Iris."""
+
+from iris.services.library import LibraryService
+
+__all__ = ["LibraryService"]

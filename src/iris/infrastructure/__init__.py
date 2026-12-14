@@ -1,1 +1,1 @@
-"""infrastructure package; implementation planned in the roadmap."""
+"""Local implementations of Iris persistence contracts."""

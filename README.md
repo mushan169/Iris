@@ -2,7 +2,7 @@
 
 面向绘画学习者、插画师和视觉创作者的本地优先桌面素材管理工具。
 
-**当前状态：阶段 0 / v0.0.1，工程骨架与规划；未实现素材库、CLIP 推理等正式功能。**
+**当前进度为 M1-01。** Python 服务已支持创建、校验与重新打开本地素材库。桌面端仍为启动窗口，导入、浏览和智能检索待开发。
 
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
@@ -55,7 +55,31 @@ python -m iris
 
 若终端未启用 Conda 激活功能，可直接运行 `conda run -n iris python -m pytest -q` 或 `conda run -n iris python -m iris`。IDE 请选择 Conda 环境 `iris` 的解释器，避免继续使用旧的 `.venv`。
 
-当前 GUI 仅为启动骨架，无素材导入或 AI 功能。暂不安装 PyTorch/CUDA/FAISS，V0.3 再按实际兼容性选型。
+PyTorch、CUDA 和 FAISS 的选型与验证安排在 V0.3。
+
+## 创建和打开素材库
+
+激活 `iris` 环境后运行 `python`，可用以下示例在临时目录验证整库移动。退出 `with` 时，系统会清理这个临时库。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from iris.services import LibraryService
+
+service = LibraryService()
+with TemporaryDirectory() as folder:
+    root = Path(folder) / "参考图.irislib"
+    library = service.create(root, name="光影参考")
+    moved = root.rename(Path(folder) / "新位置.irislib")
+    reopened = service.open(moved)
+    assert reopened.id == library.id
+    print(reopened.name, reopened.format_version)
+```
+
+持久使用时，将 `root` 指向计划保存素材库的新目录或空目录。首次调用 `create(root)`，以后调用 `open(root)`。省略 `name` 时默认取目录名并去掉 `.irislib` 后缀。两者都返回包含当前位置、UUID、名称和格式版本的 `Library` 对象，调用完成后数据库连接即关闭。
+
+无效路径、非空建库目标和损坏的库会触发 `iris.domain.library.LibraryError`。不支持的版本会触发其子类 `UnsupportedVersionError`。具体格式与检查规则见[数据库设计](docs/database_design.md)。
 
 ## 开发流程
 
@@ -63,4 +87,4 @@ python -m iris
 
 阅读需求和里程碑 → 定义单个可验收任务 → 编写实现与测试 → 本地验证 → 更新文档及日志 → Git 提交。不要一次实现所有功能。
 
-下一任务：M1-01（素材库目录与元数据初始化），详见 roadmap。
+下一任务为 M1-02，涵盖资产仓储、导入操作日志、格式检查和 SHA-256 精确去重。详见[迭代路线](docs/roadmap.md)。

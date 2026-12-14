@@ -13,9 +13,12 @@
 
 依赖方向：UI → services → domain；具体仓储/模型由入口组装注入服务，domain 不反向依赖基础设施。AI 与 analysis 通过服务接口被调用，不直接修改 UI。入口 main.py 负责初始化日志、设置与依赖；当前仅 CLI/GUI 启动骨架。
 
-## 2. 应用服务设计（拟定接口）
+## 2. 应用服务设计
 
-- LibraryService：create/open/close/check，验证版本、路径、单写入锁。
+- LibraryService 已实现 `create` 和 `open`。服务使用领域层的 `LibraryStore` 协议，默认由 `LocalLibraryStore` 负责目录、标识文件和 SQLite 校验。每次调用返回不可变的 `Library`，连接在当前线程内关闭，便于整体移动目录。持续写入会话与写锁留待接入资产写入时实现。
+
+以下服务待实现。
+
 - ImportService：submit(paths, folder_id)、进度、取消、重试、去重策略。
 - AssetService：list(filter, sort, page)、update_metadata、soft_delete/restore/purge。
 - FolderService / TagService：组织关系管理、禁止循环层级。
