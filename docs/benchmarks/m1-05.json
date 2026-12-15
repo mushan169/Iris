@@ -1,0 +1,239 @@
+[
+  {
+    "environment": {
+      "os": "Windows-11-10.0.26300-SP0",
+      "logical_cpus": 32,
+      "python": "3.12.16",
+      "sqlite": "3.54.1",
+      "pillow": "13.0.0",
+      "pyside6": "6.12.1"
+    },
+    "unique": 1000,
+    "generation_s": 29.1081,
+    "input_sha256": "0c2ce28794fb3dd18e5af5316856d39db2c6026ccbfb8c02da345dc44fd3b08c",
+    "results": {
+      "failed": 4,
+      "imported": 1000,
+      "duplicate": 4
+    },
+    "import": {
+      "open_page_ms": 32.91,
+      "import_s": 80.8134,
+      "progress_events": 1008,
+      "timer_ticks": 4040,
+      "timer_gap_p95_ms": 20.73,
+      "timer_gap_max_ms": 21.79,
+      "first_tiles": 15,
+      "first_tiles_ms": 517.95,
+      "grid_s": 28.9555,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1003520
+      }
+    },
+    "restart": {
+      "open_page_ms": 48.09,
+      "first_tiles": 15,
+      "first_tiles_ms": 239.25,
+      "grid_s": 11.5241,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1003520
+      }
+    },
+    "move": {
+      "open_page_ms": 50.25,
+      "first_tiles": 15,
+      "first_tiles_ms": 290.86,
+      "grid_s": 14.4568,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1003520
+      }
+    },
+    "replay_s": 24.1125,
+    "replay": {
+      "failed": 4,
+      "duplicate": 1004
+    }
+  },
+  {
+    "environment": {
+      "os": "Windows-11-10.0.26300-SP0",
+      "logical_cpus": 32,
+      "python": "3.12.16",
+      "sqlite": "3.54.1",
+      "pillow": "13.0.0",
+      "pyside6": "6.12.1"
+    },
+    "unique": 1000,
+    "generation_s": 29.7394,
+    "input_sha256": "0c2ce28794fb3dd18e5af5316856d39db2c6026ccbfb8c02da345dc44fd3b08c",
+    "results": {
+      "failed": 4,
+      "imported": 1000,
+      "duplicate": 4
+    },
+    "import": {
+      "open_page_ms": 30.82,
+      "import_s": 82.8936,
+      "progress_events": 1008,
+      "timer_ticks": 4144,
+      "timer_gap_p95_ms": 31.68,
+      "timer_gap_max_ms": 34.43,
+      "first_tiles": 15,
+      "first_tiles_ms": 470.37,
+      "grid_s": 27.5042,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1007616
+      }
+    },
+    "restart": {
+      "open_page_ms": 61.96,
+      "first_tiles": 15,
+      "first_tiles_ms": 327.67,
+      "grid_s": 11.7395,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1007616
+      }
+    },
+    "move": {
+      "open_page_ms": 43.17,
+      "first_tiles": 15,
+      "first_tiles_ms": 199.01,
+      "grid_s": 10.5194,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1007616
+      }
+    },
+    "replay_s": 22.753,
+    "replay": {
+      "failed": 4,
+      "duplicate": 1004
+    }
+  },
+  {
+    "environment": {
+      "os": "Windows-11-10.0.26300-SP0",
+      "logical_cpus": 32,
+      "python": "3.12.16",
+      "sqlite": "3.54.1",
+      "pillow": "13.0.0",
+      "pyside6": "6.12.1"
+    },
+    "unique": 1000,
+    "generation_s": 28.6242,
+    "input_sha256": "0c2ce28794fb3dd18e5af5316856d39db2c6026ccbfb8c02da345dc44fd3b08c",
+    "results": {
+      "failed": 4,
+      "imported": 1000,
+      "duplicate": 4
+    },
+    "import": {
+      "open_page_ms": 66.97,
+      "import_s": 97.16,
+      "progress_events": 1008,
+      "timer_ticks": 4857,
+      "timer_gap_p95_ms": 21.14,
+      "timer_gap_max_ms": 36.57,
+      "first_tiles": 15,
+      "first_tiles_ms": 482.66,
+      "grid_s": 28.1993,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1003520
+      }
+    },
+    "restart": {
+      "open_page_ms": 44.87,
+      "first_tiles": 15,
+      "first_tiles_ms": 276.35,
+      "grid_s": 13.7709,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1003520
+      }
+    },
+    "move": {
+      "open_page_ms": 44.2,
+      "first_tiles": 15,
+      "first_tiles_ms": 314.09,
+      "grid_s": 14.5463,
+      "pages": 11,
+      "tiles": 1000,
+      "previews": 4,
+      "audit": {
+        "originals": 1000,
+        "operations": 1000,
+        "cache_files": 1000,
+        "original_bytes": 583788671,
+        "cache_bytes": 61830544,
+        "db_bytes": 1003520
+      }
+    },
+    "replay_s": 24.7495,
+    "replay": {
+      "failed": 4,
+      "duplicate": 1004
+    }
+  }
+]

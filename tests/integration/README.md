@@ -5,3 +5,5 @@ M1-02 使用合成图片验证资产登记、并发查重、完成与失败状�
 M1-03 在 [test_imports.py](test_imports.py) 中实际复制合成图片，验证递归导入、查重、后台进度、取消、写入失败与重试。[test_import_recovery.py](test_import_recovery.py) 覆盖暂存和发布后的中断、整库移动、并发开库、目标冲突和恢复幂等性。[test_library_safety.py](test_library_safety.py) 另检查重定向暂存目录和原图目录不会向库外写入。
 
 M1-04 的 [test_browsing.py](test_browsing.py) 检查分页、原图校验、缓存重建、透明度和 EXIF 方向。[test_desktop.py](test_desktop.py) 在 Qt 离屏事件循环下验证桌面交互，未安装 PySide6 时跳过该模块。可单独运行 `python -X utf8 -m pytest -q tests/integration/test_desktop.py -W error`。通过 `$env:QT_SCALE_FACTOR='1.5'` 可在独立 PowerShell 会话中额外测试高 DPI。
+
+M1-05 的 [test_m1_benchmark.py](test_m1_benchmark.py) 在安装 PySide6 时使用 8 张独立图片和 8 个对照文件，验证压测脚本的进程重启、整库移动、重复导入、报告和临时目录清理。日常测试只检查正确性，不设置耗时阈值。完整 1,000 张验收单独运行 `python -X utf8 -m scripts.benchmark_m1`，见[复现说明](../../scripts/README.md)。
