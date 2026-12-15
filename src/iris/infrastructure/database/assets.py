@@ -6,7 +6,9 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from iris.domain.assets import Asset, ImageInfo, ImportOperation, ImportReservation
+from iris.domain.assets import (
+    Asset, AssetOrder, AssetPage, ImageInfo, ImportOperation, ImportReservation,
+)
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database.library import check_identity, transaction
 from iris.infrastructure.storage.library import library_access
@@ -77,6 +79,26 @@ class SQLiteAssetRepository:
                     yield db
         except (OSError, sqlite3.Error, ValueError) as exc:
             raise LibraryError("无法访问素材库或导入记录。") from exc
+
+    def list_assets(self, order: AssetOrder, offset: int, limit: int) -> AssetPage:
+        # Only fixed SQL fragments can enter ORDER BY. UUID breaks ties across pages.
+        sort = {
+            "newest": "imported_at DESC",
+            "oldest": "imported_at ASC",
+            "name": "name COLLATE NOCASE ASC",
+            "size": "byte_size DESC",
+        }.get(order)
+        if sort is None or offset < 0 or not 1 <= limit <= 500:
+            raise ValueError("无效的素材排序或分页参数。")
+        with self._connect() as db:
+            total = db.execute(
+                "SELECT count(*) FROM assets WHERE imported_at IS NOT NULL"
+            ).fetchone()[0]
+            rows = db.execute(
+                "SELECT * FROM assets WHERE imported_at IS NOT NULL "
+                f"ORDER BY {sort}, id LIMIT ? OFFSET ?", (limit, offset),
+            )
+            return AssetPage(tuple(_asset(row) for row in rows), total)
 
     def reserve(self, image: ImageInfo) -> ImportReservation:
         with self._connect(write=True) as db:

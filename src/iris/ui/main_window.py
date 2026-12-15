@@ -1,27 +1,297 @@
-"""Iris desktop startup window."""
+"""Iris desktop library browser."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget
+from collections import Counter
+from functools import partial
+from pathlib import Path
+from threading import Event
+
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFileDialog, QLabel, QMainWindow, QPlainTextEdit, QPushButton,
+    QStackedWidget, QVBoxLayout, QWidget,
+)
 
 from iris import __version__
+from iris.domain.assets import AssetOrder
+from iris.domain.library import Library
+from iris.services import ImportProgress, ImportReport, ImportResult, ImportService, LibraryService
+from iris.ui.asset_model import AssetModel
+from iris.ui.controls import EmptyState, Footer, Header
+from iris.ui.grid import AssetGrid
+from iris.ui.preview import Preview
+from iris.ui.style import STYLE, icon
+from iris.ui.tasks import Tasks
+
+
+def _open(path: Path, create: bool) -> tuple[Library, list[ImportResult]]:
+    recovered: list[ImportResult] = []
+    service = LibraryService()
+    library = service.create(path) if create else service.open(path, on_recovery=recovered.append)
+    return library, recovered
 
 
 class MainWindow(QMainWindow):
+    progress = Signal(object)
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"Iris {__version__}")
-        self.resize(1000, 640)
+        self.setWindowIcon(icon("iris"))
+        self.resize(1140, 760)
+        self.setMinimumSize(840, 520)
+        self.setStyleSheet(STYLE)
+        self.setAcceptDrops(True)
+        self.tasks = Tasks(self)
+        self.tasks.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
+        self.progress.connect(self._progress, Qt.ConnectionType.QueuedConnection)
+        self._stop = Event()
+        self._busy = False
+        self._closing = False
+        self._details = ""
+        self.model = AssetModel(self)
+        self.preview = Preview(self, self.model)
+        self.header = Header()
+        self.footer = Footer()
+        self.empty = EmptyState()
+        self.grid = AssetGrid(self.model)
+        self.stack = QStackedWidget()
+        self.loading = QLabel("正在读取素材…")
+        self.loading.setTextFormat(Qt.TextFormat.PlainText)
+        self.loading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        for widget in (self.empty, self.loading, self.grid):
+            self.stack.addWidget(widget)
         central = QWidget()
+        central.setObjectName("canvas")
         layout = QVBoxLayout(central)
-        label = QLabel(
-            "Iris · 智能视觉资产管理系统\n\n"
-            "M1 · 基础素材管理\n"
-            "目前可通过 Python 接口创建素材库和批量导入图片"
-        )
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(label)
+        layout.setSpacing(0)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.header)
+        layout.addWidget(self.stack, 1)
+        layout.addWidget(self.footer)
+        self.stack.setContentsMargins(14, 8, 14, 8)
+        self.footer.hide()
         self.setCentralWidget(central)
-        self.statusBar().showMessage("开发版本 · v0.0.1")
+
+        self.header.create.triggered.connect(lambda: self.choose_library(True))
+        self.header.open.triggered.connect(lambda: self.choose_library(False))
+        self.header.files.clicked.connect(self.choose_files)
+        self.header.folder.clicked.connect(self.choose_folder)
+        self.header.sort_changed.connect(self.reload)
+        self.header.reload.clicked.connect(lambda: self.reload())
+        self.empty.primary.clicked.connect(
+            lambda: self.choose_files() if self.model.library else self.choose_library(True)
+        )
+        self.empty.secondary.clicked.connect(
+            lambda: self.choose_folder() if self.model.library else self.choose_library(False)
+        )
+        self.grid.selectionModel().selectionChanged.connect(self._count)
+        self.grid.preview.connect(self.preview.show_row)
+        self.footer.zoom.valueChanged.connect(self.grid.set_width)
+        self.footer.cancel.clicked.connect(self.cancel_import)
+        self.footer.detail.clicked.connect(self._show_details)
+        self.model.page_loaded.connect(self._page_loaded)
+        self.model.modelAboutToBeReset.connect(self.preview.reject)
+        self.model.failed.connect(self._page_failed)
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=partial(self.choose_library, False))
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=partial(self.choose_library, True))
+        QShortcut(QKeySequence("Ctrl+I"), self, activated=self.choose_files)
+        QShortcut(QKeySequence("F5"), self, activated=self.reload)
+
+    def choose_library(self, create: bool) -> None:
+        if self._busy:
+            return
+        title = "选择或新建一个空文件夹作为素材库" if create else "打开 Iris 素材库文件夹"
+        path = QFileDialog.getExistingDirectory(self, title, options=(
+            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks
+        ))
+        if path:
+            self.open_library(Path(path), create=create)
+
+    def _set_busy(self, busy: bool, importing: bool = False) -> None:
+        self._busy = busy
+        # New imports can shift offsets. Resume paging with a fresh list after the batch.
+        self.model.paging_paused = importing
+        self.header.setEnabled(not busy)
+        self.empty.setEnabled(not busy)
+        self.footer.busy(importing)
+        if busy:
+            self.footer.detail.hide()
+            self.footer.show()
+
+    def open_library(self, root: Path, *, create: bool = False) -> None:
+        if self._busy:
+            return
+        self._set_busy(True)
+        self.footer.message.setText("正在创建素材库…" if create else "正在打开素材库…")
+        self.tasks.start("library", partial(_open, root, create))
+
+    def reload(self, order: AssetOrder | None = None) -> None:
+        if self.model.library and not self._busy:
+            self.loading.setText("正在读取素材…")
+            self.stack.setCurrentWidget(self.loading)
+            self.model.load(self.model.library, order or self.model.order)
+
+    def _page_loaded(self, total: int) -> None:
+        if self._closing:
+            return
+        self._count()
+        if self.stack.currentWidget() != self.grid:
+            self.stack.setCurrentWidget(self.grid if total else self.empty)
+            if total:
+                self.grid.scrollToTop()
+                self.grid.setFocus()
+
+    def _page_failed(self, error: str) -> None:
+        if not self.model.rowCount():
+            self.loading.setText("读取素材失败，请按 F5 重试。")
+            self.stack.setCurrentWidget(self.loading)
+        self._count()
+        self._notice(error)
+
+    def _count(self) -> None:
+        selected = len(self.grid.selectionModel().selectedIndexes())
+        text = f"共 {self.model.total} 张"
+        self.footer.count.setText(text + (f"    已选 {selected} 张" if selected else ""))
+
+    def choose_files(self) -> None:
+        if self.model.library and not self._busy:
+            paths, _ = QFileDialog.getOpenFileNames(
+                self, "选择图片", "", "图片 (*.jpg *.jpeg *.png *.bmp *.webp);;所有文件 (*)"
+            )
+            self.import_paths(paths)
+
+    def choose_folder(self) -> None:
+        if self.model.library and not self._busy:
+            path = QFileDialog.getExistingDirectory(self, "导入文件夹")
+            if path:
+                self.import_paths([path])
+
+    def _accept_copy(self, event: QDropEvent) -> bool:
+        if not self.model.library or self._busy or not event.possibleActions() & Qt.DropAction.CopyAction:
+            return False
+        urls = event.mimeData().urls()
+        if not urls or not all(u.isLocalFile() for u in urls):
+            return False
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        return True
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        self._accept_copy(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        if self._accept_copy(event):
+            self.import_paths([url.toLocalFile() for url in event.mimeData().urls()])
+
+    def import_paths(self, paths: list[str | Path]) -> None:
+        if self._busy or not self.model.library or not paths:
+            return
+        self._set_busy(True, importing=True)
+        self._stop = Event()
+        self.footer.message.setText("正在扫描文件…")
+        self.tasks.start("import", partial(
+            ImportService(self.model.library).import_paths, tuple(paths),
+            on_progress=self.progress.emit, cancel=self._stop,
+        ))
+
+    def cancel_import(self) -> None:
+        self._stop.set()
+        self.footer.cancel.setEnabled(False)
+        self.footer.message.setText("正在取消…")
+
+    @Slot(object)
+    def _progress(self, progress: ImportProgress) -> None:
+        self.footer.progress.setRange(0, progress.total)
+        self.footer.progress.setValue(progress.processed)
+        if not self._stop.is_set():
+            self.footer.message.setText(f"正在导入  {progress.processed} / {progress.total}")
+
+    @Slot(object, object, str)
+    def _finished(self, key: str, result: object, error: str) -> None:
+        if self._closing:
+            return
+        self._set_busy(False)
+        if error:
+            self._notice(error)
+            return
+        if key == "library" and isinstance(result, tuple):
+            library, recovered = result
+            self.setWindowTitle(f"{library.name}  ·  Iris")
+            self.header.set_library(library.name)
+            self.empty.set_library(True)
+            self.loading.setText("正在读取素材…")
+            self.stack.setCurrentWidget(self.loading)
+            self.model.load(library, self.model.order)
+            self._report(recovered, recovery=True)
+        elif isinstance(result, ImportReport):
+            self._report(result.results, cancelled=result.cancelled)
+            self.reload()
+
+    def _report(
+        self, items: list[ImportResult] | tuple[ImportResult, ...], *,
+        recovery: bool = False, cancelled: bool = False,
+    ) -> None:
+        counts = Counter(item.status for item in items)
+        labels = {"imported": "已导入", "duplicate": "重复", "in_progress": "待处理",
+                  "failed": "失败", "recovered": "已恢复"}
+        parts = ["已取消"] if cancelled else []
+        parts.extend(f"{title} {counts[key]}" for key, title in labels.items() if counts[key])
+        reasons = {
+            "invalid_source": "无效的来源文件", "invalid_image": "格式不支持或图片损坏",
+            "library_busy": "素材库正忙，请稍后重试", "copy_failed": "复制失败，请检查磁盘空间和权限",
+            "source_changed": "源文件已变更", "target_conflict": "已有原图与记录冲突",
+            "recovery_pending": "请在排除文件占用后重新打开素材库",
+            "missing_payload": "未找到暂存文件或原图", "staged_mismatch": "暂存文件校验失败",
+        }
+        lines = []
+        for item in items:
+            if item.status != "failed":
+                continue
+            name = item.source.name if item.source else item.operation.asset.image.name
+            lines.append(f"{name}    {reasons.get(item.error, '导入失败，请检查素材库')}")
+        summary = "    ".join(parts) if parts else ("" if recovery else "未找到可导入的文件")
+        self._notice(summary, "\n".join(lines))
+
+    def _notice(self, message: str, details: str = "") -> None:
+        self.footer.message.setText(message)
+        self.footer.message.setToolTip(message)
+        self.footer.detail.setVisible(bool(details))
+        self._details = details
+
+    def _show_details(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("导入详情")
+        dialog.resize(520, 320)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(self.footer.message.text()))
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText(self._details)
+        layout.addWidget(details)
+        close = QPushButton("关闭")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if not self._closing:
+            self._closing = True
+            self._busy = True
+            self._stop.set()
+            self.preview.reject()
+            self.loading.setText("正在结束后台任务…")
+            self.stack.setCurrentWidget(self.loading)
+            self.centralWidget().setEnabled(False)
+        pools = (self.tasks.pool, self.model.tasks.pool, self.preview.tasks.pool)
+        for pool in pools:
+            pool.clear()
+        if any(pool.activeThreadCount() for pool in pools):
+            event.ignore()
+            QTimer.singleShot(30, self.close)
+        else:
+            event.accept()
 
 
 def run_gui() -> int:

@@ -133,6 +133,9 @@ def library_access(root: Path) -> Iterator[Library]:
     check_directory_path(root)
     for relative in DIRECTORIES:
         path = root / relative
+        if relative.split("/")[0] == "thumbnails" and not os.path.lexists(path):
+            # Derived files can be evicted along with their directories.
+            continue
         if path.is_symlink() or path.is_junction() or not path.is_dir():
             raise LibraryError(f"素材库目录缺失或不安全：{relative}。")
     for filename in ("library.json", "library.db"):

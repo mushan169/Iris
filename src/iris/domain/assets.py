@@ -49,6 +49,15 @@ class Asset:
     imported_at: datetime | None
 
 
+AssetOrder = Literal["newest", "oldest", "name", "size"]
+
+
+@dataclass(frozen=True, slots=True)
+class AssetPage:
+    items: tuple[Asset, ...]
+    total: int
+
+
 @dataclass(frozen=True, slots=True)
 class ImportOperation:
     id: UUID
@@ -73,6 +82,8 @@ class ImportReservation:
 
 
 class AssetRepository(Protocol):
+    def list_assets(self, order: AssetOrder, offset: int, limit: int) -> AssetPage: ...
+
     def reserve(self, image: ImageInfo) -> ImportReservation: ...
 
     def get_operation(self, operation_id: UUID) -> ImportOperation: ...

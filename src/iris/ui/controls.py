@@ -1,0 +1,181 @@
+"""Browser toolbar, empty states, and import status."""
+
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QPainter, QPaintEvent, QPen
+from PySide6.QtWidgets import (
+    QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
+)
+
+from iris.ui.style import icon, illustration
+
+
+def button(text: str, symbol: str, kind: str = "") -> QPushButton:
+    result = QPushButton(icon(symbol, "#201b33" if kind == "primary" else "#d6d6e2"), text)
+    result.setIconSize(QSize(17, 17))
+    result.setObjectName(kind)
+    result.setCursor(Qt.CursorShape.PointingHandCursor)
+    return result
+
+
+class MenuButton(QPushButton):
+    def __init__(self, symbol: str, title: str = "") -> None:
+        super().__init__(icon(symbol), title)
+        self.setObjectName("flat")
+        self.setIconSize(QSize(17, 17))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QPen(QColor("#babac6"), 1.5))
+            x, y = self.width() - 14, self.height() // 2
+            p.drawLine(x - 4, y - 2, x, y + 2)
+            p.drawLine(x, y + 2, x + 4, y - 2)
+
+
+class Header(QWidget):
+    sort_changed = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("header")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        bar = QHBoxLayout(self)
+        bar.setContentsMargins(22, 13, 22, 13)
+        bar.setSpacing(10)
+        mark = QLabel()
+        mark.setPixmap(icon("iris").pixmap(30, 30))
+        bar.addWidget(mark)
+        name = QLabel("Iris")
+        name.setObjectName("brand")
+        bar.addWidget(name)
+        self.divider = QLabel()
+        self.divider.setFixedSize(1, 22)
+        self.divider.setObjectName("rule")
+        bar.addSpacing(8)
+        bar.addWidget(self.divider)
+        self.library = MenuButton("folder")
+        menu = QMenu(self)
+        self.create = menu.addAction("新建素材库    Ctrl+N")
+        self.open = menu.addAction("打开素材库    Ctrl+O")
+        self.library.setMenu(menu)
+        bar.addWidget(self.library)
+        bar.addStretch()
+        self.reload = button("", "reload", "flat")
+        self.reload.setToolTip("刷新素材库 (F5)")
+        self.reload.setAccessibleName("刷新素材库")
+        self.sort = MenuButton("sort", "最新导入     ")
+        sorting = QMenu(self)
+        for title, order in [("最新导入", "newest"), ("最早导入", "oldest"),
+                             ("文件名称", "name"), ("文件最大", "size")]:
+            action = sorting.addAction(title)
+            action.setData(order)
+        sorting.triggered.connect(self._sort)
+        self.sort.setMenu(sorting)
+        self.folder = button("导入文件夹", "folder")
+        self.files = button("导入图片", "plus", "primary")
+        self.files.setToolTip("选择一张或多张图片 (Ctrl+I)")
+        for control in (self.reload, self.sort, self.folder, self.files):
+            bar.addWidget(control)
+        self.set_library("")
+
+    def _sort(self, action: QAction) -> None:
+        self.sort.setText(action.text() + "     ")
+        self.sort_changed.emit(action.data())
+
+    def set_library(self, name: str) -> None:
+        self.library.setText(self.library.fontMetrics().elidedText(
+            name, Qt.TextElideMode.ElideMiddle, 155
+        ).replace("&", "&&") + "     ")
+        self.library.setToolTip(name)
+        for control in (self.divider, self.library, self.sort, self.reload, self.files, self.folder):
+            control.setVisible(bool(name))
+
+
+class EmptyState(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.addStretch(4)
+        art = QLabel()
+        art.setPixmap(illustration())
+        self.title = QLabel()
+        self.title.setObjectName("title")
+        self.subtitle = QLabel()
+        self.subtitle.setObjectName("muted")
+        for item in (art, self.title, self.subtitle):
+            layout.addWidget(item, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(11)
+        actions = QHBoxLayout()
+        actions.setSpacing(12)
+        self.primary = button("新建素材库", "plus", "primary")
+        self.secondary = button("打开素材库", "folder")
+        for control in (self.primary, self.secondary):
+            control.setMinimumSize(138, 40)
+            actions.addWidget(control)
+        layout.addLayout(actions)
+        actions.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(6)
+        self.set_library(False)
+
+    def set_library(self, opened: bool) -> None:
+        self.title.setText("素材库还是空的" if opened else "从素材库开始")
+        self.subtitle.setText(
+            "将图片或文件夹拖到这里，原文件会保留在原处。"
+            if opened else "选择一个空文件夹新建素材库，或打开已有的 Iris 素材库。"
+        )
+        self.primary.setText("导入图片" if opened else "新建素材库")
+        self.secondary.setText("导入文件夹" if opened else "打开素材库")
+
+
+class Footer(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("footer")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(22, 6, 22, 6)
+        layout.setSpacing(12)
+        self.count = QLabel()
+        self.message = QLabel()
+        self.message.setObjectName("muted")
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setMinimumWidth(0)
+        self.detail = QPushButton("详情")
+        self.detail.setObjectName("flat")
+        self.detail.hide()
+        self.progress = QProgressBar()
+        self.progress.setFixedSize(106, 6)
+        self.progress.setTextVisible(False)
+        self.cancel = QPushButton("取消")
+        self.cancel.setObjectName("flat")
+        self.zoom = QSlider(Qt.Orientation.Horizontal)
+        self.zoom.setRange(136, 344)
+        self.zoom.setValue(216)
+        self.zoom.setFixedWidth(136)
+        self.zoom.setAccessibleName("缩略图大小")
+        self.zoom.setToolTip("缩略图大小")
+        layout.addWidget(self.count)
+        layout.addSpacing(4)
+        layout.addWidget(self.message)
+        layout.addWidget(self.detail)
+        layout.addWidget(self.progress)
+        layout.addWidget(self.cancel)
+        layout.addStretch()
+        self.small = button("", "minus", "flat")
+        self.large = button("", "plus", "flat")
+        self.small.setToolTip("缩小缩略图")
+        self.large.setToolTip("放大缩略图")
+        self.small.clicked.connect(lambda: self.zoom.setValue(self.zoom.value() - 28))
+        self.large.clicked.connect(lambda: self.zoom.setValue(self.zoom.value() + 28))
+        for control in (self.small, self.zoom, self.large):
+            layout.addWidget(control)
+        self.busy(False)
+
+    def busy(self, importing: bool) -> None:
+        self.cancel.setVisible(importing)
+        self.cancel.setEnabled(importing)
+        self.progress.setVisible(importing)
+        self.progress.setRange(0, 0)

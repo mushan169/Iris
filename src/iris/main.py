@@ -1,4 +1,4 @@
-"""Application entry point; GUI is optional in the initial scaffold."""
+"""Application entry point. Version and help do not require Qt."""
 
 import argparse
 import sys

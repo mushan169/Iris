@@ -1,1 +1,1 @@
-"""infrastructure/thumbnails package; implementation planned in the roadmap."""
+"""On-demand image decoding and rebuildable thumbnail storage."""

@@ -5,7 +5,9 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
-from iris.domain.assets import Asset, AssetRepository, ImageInfo, ImportOperation, ImportReservation
+from iris.domain.assets import (
+    Asset, AssetOrder, AssetPage, AssetRepository, ImageInfo, ImportOperation, ImportReservation,
+)
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database.assets import SQLiteAssetRepository
 from iris.infrastructure.storage.images import inspect_image
@@ -62,6 +64,12 @@ class AssetService:
 
     def get_asset(self, asset_id: UUID) -> Asset | None:
         return self._repository.get_asset(asset_id)
+
+    def list_assets(
+        self, *, order: AssetOrder = "newest", offset: int = 0, limit: int = 96
+    ) -> AssetPage:
+        """Read a page and the visible count from the same snapshot."""
+        return self._repository.list_assets(order, offset, limit)
 
     def find_by_sha256(self, sha256: str) -> Asset | None:
         return self._repository.find_by_sha256(sha256)

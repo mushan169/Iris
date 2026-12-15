@@ -1,1 +1,1 @@
-"""ui package; implementation planned in the roadmap."""
+"""Optional PySide6 desktop browser."""
