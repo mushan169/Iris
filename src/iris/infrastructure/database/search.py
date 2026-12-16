@@ -10,8 +10,11 @@ def fold_text(value: str) -> str:
     return normalize("NFC", value).casefold()
 
 
-def asset_filter(query: AssetQuery, folder_id: UUID | None) -> tuple[str, list[str | int]]:
+def asset_filter(
+    query: AssetQuery, folder_id: UUID | None, *, trashed: bool = False
+) -> tuple[str, list[str | int]]:
     clauses = ["a.imported_at IS NOT NULL"]
+    clauses.append("a.deleted_at IS NOT NULL" if trashed else "a.deleted_at IS NULL")
     params: list[str | int] = []
     if folder_id is not None:
         clauses.append("a.id IN (SELECT asset_id FROM asset_folders WHERE folder_id = ?)")

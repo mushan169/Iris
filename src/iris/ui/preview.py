@@ -143,7 +143,8 @@ class Preview(QDialog):
         self.fit.setEnabled(False)
         if not self.isVisible():
             self.open()
-        self.tasks.start(self._request, partial(ImageService(self.model.library).preview, asset.id))
+        service = ImageService(self.model.library, trashed=self.model.trashed)
+        self.tasks.start(self._request, partial(service.preview, asset.id))
 
     @Slot(object, object, str)
     def _loaded(self, request: int, image: Raster | None, error: str) -> None:

@@ -61,6 +61,8 @@ QPushButton:pressed, QPushButton#flat:pressed { background: #484955; }
 QPushButton#primary { background: #b9a7ff; border-color: #b9a7ff; color: #201b33; font-weight: 600; }
 QPushButton#primary:hover { background: #c9bbff; }
 QPushButton#primary:pressed { background: #aa94ff; }
+QPushButton#danger:enabled { color: #ffaea5; background: #38272c; border-color: #613740; }
+QPushButton#danger:hover:enabled { color: #ffdfda; background: #582e36; }
 QPushButton:focus, QPushButton#flat:focus { border-color: #9d8ce9; }
 QPushButton:disabled, QPushButton#flat:disabled, QPushButton#primary:disabled {
     color: #81838e; background: #292a31; border-color: transparent;
@@ -140,6 +142,17 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
         elif name == "reload":
             p.drawArc(QRectF(4, 4, 16, 16), 40 * 16, 290 * 16)
             _line(p, (14, 7), (19, 7), (19, 2))
+        elif name == "trash":
+            _line(p, (3, 6), (21, 6))
+            _line(p, (9, 6), (9, 3), (15, 3), (15, 6))
+            _line(p, (5, 6), (6.5, 21), (17.5, 21), (19, 6))
+            for x in (10, 14):
+                _line(p, (x, 10), (x, 17))
+        elif name == "restore":
+            _line(p, (9, 4), (4, 9), (9, 14))
+            _line(p, (4, 9), (14, 9))
+            p.drawArc(QRectF(9, 9, 10, 10), 90 * 16, -180 * 16)
+            _line(p, (14, 19), (7, 19))
         elif name == "image":
             p.drawRoundedRect(QRectF(3, 3, 18, 18), 3, 3)
             p.drawEllipse(QPointF(9, 9), 1.5, 1.5)

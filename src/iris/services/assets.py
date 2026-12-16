@@ -63,15 +63,15 @@ class AssetService:
     def pending_imports(self) -> list[ImportOperation]:
         return self._repository.pending_imports()
 
-    def get_asset(self, asset_id: UUID) -> Asset | None:
-        return self._repository.get_asset(asset_id)
+    def get_asset(self, asset_id: UUID, *, trashed: bool = False) -> Asset | None:
+        return self._repository.get_asset(asset_id, trashed=trashed)
 
     def list_assets(
         self, *, order: AssetOrder = "newest", offset: int = 0, limit: int = 96,
-        folder_id: UUID | None = None, query: AssetQuery = AssetQuery(),
+        folder_id: UUID | None = None, query: AssetQuery = AssetQuery(), trashed: bool = False,
     ) -> AssetPage:
         """Read a page and the visible count from the same snapshot."""
-        return self._repository.list_assets(order, offset, limit, folder_id, query)
+        return self._repository.list_assets(order, offset, limit, folder_id, query, trashed=trashed)
 
     def find_by_sha256(self, sha256: str) -> Asset | None:
         return self._repository.find_by_sha256(sha256)

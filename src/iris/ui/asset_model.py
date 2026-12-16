@@ -25,6 +25,7 @@ class AssetModel(QAbstractListModel):
         self.library: Library | None = None
         self.folder_id: UUID | None = None
         self.query = AssetQuery()
+        self.trashed = False
         self._delay = QTimer(self)
         self._delay.setSingleShot(True)
         self._delay.timeout.connect(self.fetchMore)
@@ -46,7 +47,7 @@ class AssetModel(QAbstractListModel):
 
     def load(
         self, library: Library, order: AssetOrder = "newest", folder_id: UUID | None = None,
-        query: AssetQuery = AssetQuery(), *, defer: bool = False,
+        query: AssetQuery = AssetQuery(), *, defer: bool = False, trashed: bool = False,
     ) -> None:
         self.beginResetModel()
         self._delay.stop()
@@ -55,6 +56,7 @@ class AssetModel(QAbstractListModel):
         self.library, self.order = library, order
         self.folder_id = folder_id
         self.query = query
+        self.trashed = trashed
         self._items.clear()
         self.total = 0
         self._loading = False
@@ -102,6 +104,7 @@ class AssetModel(QAbstractListModel):
             partial(
                 AssetService(self.library).list_assets, order=self.order,
                 offset=self.rowCount(), folder_id=self.folder_id, query=self.query,
+                trashed=self.trashed,
             ),
             priority=1,
         )
@@ -132,7 +135,10 @@ class AssetModel(QAbstractListModel):
                     self._pending.add(row)
                     self.tasks.start(
                         (self._revision, row, self._image_revision),
-                        partial(ImageService(self.library).thumbnail, self.asset(row).id, self.size),
+                        partial(
+                            ImageService(self.library, trashed=self.trashed).thumbnail,
+                            self.asset(row).id, self.size,
+                        ),
                     )
         return None
 

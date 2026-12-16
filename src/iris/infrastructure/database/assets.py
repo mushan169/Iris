@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.assets import (
     Asset, AssetOrder, AssetPage, AssetQuery, ImageInfo, ImportOperation, ImportReservation,
+    TrashedAssetError,
 )
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
@@ -14,7 +15,7 @@ from iris.infrastructure.database.search import asset_filter, fold_text
 # Keep user notes out of grid, import journal and thumbnail reads.
 _COLUMNS = (
     "a.id, a.sha256, a.relative_path, a.name, a.format, a.width, a.height, "
-    "a.byte_size, a.created_at, a.imported_at"
+    "a.byte_size, a.created_at, a.imported_at, a.deleted_at"
 )
 _OPERATIONS = f"""
     SELECT {_COLUMNS}, o.id AS operation_id, o.staged_path, o.target_path, o.state, o.error,
@@ -39,6 +40,7 @@ def _asset(row: sqlite3.Row) -> Asset:
         image=image,
         created_at=datetime.fromisoformat(row["created_at"]),
         imported_at=datetime.fromisoformat(row["imported_at"]) if row["imported_at"] else None,
+        deleted_at=datetime.fromisoformat(row["deleted_at"]) if row["deleted_at"] is not None else None,
     )
 
 
@@ -68,7 +70,7 @@ def _get_operation(db: sqlite3.Connection, operation_id: UUID) -> ImportOperatio
 class SQLiteAssetRepository(LibraryRepository):
     def list_assets(
         self, order: AssetOrder, offset: int, limit: int, folder_id: UUID | None = None,
-        query: AssetQuery = AssetQuery(),
+        query: AssetQuery = AssetQuery(), *, trashed: bool = False,
     ) -> AssetPage:
         # Only fixed SQL fragments can enter ORDER BY. UUID breaks ties across pages.
         sort = {
@@ -83,7 +85,7 @@ class SQLiteAssetRepository(LibraryRepository):
             or not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= 500
         ):
             raise ValueError("无效的素材排序或分页参数。")
-        predicate, params = asset_filter(query, folder_id)
+        predicate, params = asset_filter(query, folder_id, trashed=trashed)
         source = f"FROM assets AS a WHERE {predicate}"
         with self._connect() as db:
             if query.text.strip():
@@ -118,6 +120,8 @@ class SQLiteAssetRepository(LibraryRepository):
                 )
             else:
                 asset = _asset(row)
+                if asset.deleted_at is not None:
+                    raise TrashedAssetError("相同图片已在回收站，请先恢复。")
                 previous = db.execute(
                     _OPERATIONS + " WHERE o.asset_id = ? AND o.state IN ('pending', 'completed')",
                     (str(asset.id),),
@@ -175,10 +179,11 @@ class SQLiteAssetRepository(LibraryRepository):
                 )
             return _get_operation(db, operation.id)
 
-    def get_asset(self, asset_id: UUID) -> Asset | None:
+    def get_asset(self, asset_id: UUID, *, trashed: bool = False) -> Asset | None:
+        scope = "deleted_at IS NOT NULL" if trashed else "deleted_at IS NULL"
         with self._connect() as db:
             row = db.execute(
-                f"SELECT {_COLUMNS} FROM assets AS a WHERE id = ? AND imported_at IS NOT NULL",
+                f"SELECT {_COLUMNS} FROM assets AS a WHERE id = ? AND imported_at IS NOT NULL AND {scope}",
                 (str(asset_id),),
             ).fetchone()
             return _asset(row) if row is not None else None
@@ -186,7 +191,8 @@ class SQLiteAssetRepository(LibraryRepository):
     def find_by_sha256(self, sha256: str) -> Asset | None:
         with self._connect() as db:
             row = db.execute(
-                f"SELECT {_COLUMNS} FROM assets AS a WHERE sha256 = ? AND imported_at IS NOT NULL",
+                f"SELECT {_COLUMNS} FROM assets AS a WHERE sha256 = ? "
+                "AND imported_at IS NOT NULL AND deleted_at IS NULL",
                 (sha256,),
             ).fetchone()
             return _asset(row) if row is not None else None

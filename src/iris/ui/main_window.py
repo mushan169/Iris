@@ -5,22 +5,24 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from threading import Event
+from typing import Literal
 from uuid import UUID
 
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from iris import __version__
-from iris.domain.assets import AssetOrder
+from iris.domain.assets import Asset, AssetOrder
 from iris.domain.folders import Folder
 from iris.domain.library import Library
+from iris.domain.trash import PurgeRecovery
 from iris.services import (
     FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
-    MetadataPatch, MetadataSelection, MetadataService,
+    MetadataPatch, MetadataSelection, MetadataService, TrashService,
 )
 from iris.ui.asset_model import AssetModel
 from iris.ui.controls import EmptyState, Footer, Header
@@ -39,11 +41,14 @@ def _navigation(library: Library) -> tuple[tuple[Folder, ...], tuple[str, ...]]:
 
 def _open(
     path: Path, create: bool
-) -> tuple[Library, list[ImportResult], tuple[Folder, ...], tuple[str, ...]]:
+) -> tuple[Library, list[ImportResult], PurgeRecovery, tuple[Folder, ...], tuple[str, ...]]:
     recovered: list[ImportResult] = []
+    purges: list[PurgeRecovery] = []
     service = LibraryService()
-    library = service.create(path) if create else service.open(path, on_recovery=recovered.append)
-    return library, recovered, *_navigation(library)
+    library = service.create(path) if create else service.open(
+        path, on_recovery=recovered.append, on_purge_recovery=purges.append,
+    )
+    return library, recovered, purges[0] if purges else PurgeRecovery(), *_navigation(library)
 
 
 class MainWindow(QMainWindow):
@@ -107,6 +112,9 @@ class MainWindow(QMainWindow):
         self.folders.navigate.connect(self.reload)
         self.folders.edit.connect(self._edit_folders)
         self.folders.edit_info.clicked.connect(self.edit_metadata)
+        self.folders.move_to_trash.clicked.connect(lambda: self._trash_action("move"))
+        self.folders.restore.clicked.connect(lambda: self._trash_action("restore"))
+        self.folders.purge.clicked.connect(lambda: self._trash_action("purge"))
         self.metadata.save_requested.connect(self._save_metadata)
         self.metadata.cancelled.connect(self._cancel_metadata)
         self.empty.primary.clicked.connect(self._primary)
@@ -127,11 +135,15 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+E"), self, activated=self.edit_metadata)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.search.focus_search)
         QShortcut(QKeySequence("F5"), self, activated=self.refresh)
+        delete = QShortcut(QKeySequence("Delete"), self.grid)
+        delete.setContext(Qt.ShortcutContext.WidgetShortcut)
+        delete.setAutoRepeat(False)
+        delete.activated.connect(lambda: self._trash_action("move"))
 
     def _primary(self) -> None:
         if self.model.query.active:
             self.search.reset()
-        elif self.model.folder_id:
+        elif self.model.folder_id or self.model.trashed:
             self.folders.show_all()
         elif self.model.library:
             self.choose_files()
@@ -141,8 +153,53 @@ class MainWindow(QMainWindow):
     def _selected_ids(self) -> tuple[UUID, ...]:
         return tuple(self.model.asset(index.row()).id for index in self.grid.selectedIndexes())
 
+    def _confirm_purge(self, assets: tuple[Asset, ...]) -> bool:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("永久删除")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setText(f"永久删除选中的 {len(assets)} 张素材？")
+        names = "、".join(asset.image.name[:60] for asset in assets[:3])
+        dialog.setInformativeText(
+            names + (" 等" if len(assets) > 3 else "")
+            + "\n\n将删除库内原图、素材信息和归类，无法撤销。导入前的源文件不受影响。"
+        )
+        remove = dialog.addButton("永久删除", QMessageBox.ButtonRole.DestructiveRole)
+        remove.setObjectName("danger")
+        cancel = dialog.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        confirmed = dialog.clickedButton() == remove
+        dialog.deleteLater()
+        return confirmed
+
+    def _trash_action(self, action: Literal["move", "restore", "purge"]) -> None:
+        if self._busy or not self.model.library or self.model.trashed != (action != "move"):
+            return
+        selected = tuple(self.model.asset(i.row()) for i in self.grid.selectedIndexes())
+        if not selected:
+            return
+        ids = tuple(asset.id for asset in selected)
+        service = TrashService(self.model.library)
+        if action == "move":
+            work = partial(service.move_to_trash, ids)
+            message = "已移至回收站"
+        elif action == "restore":
+            work = partial(service.restore, ids)
+            message = "已恢复"
+        else:
+            if not self._confirm_purge(selected):
+                return
+            work = partial(service.delete_permanently, ids, confirmed=True, expected=selected)
+            message = "已永久删除"
+        self._set_busy(True)
+        self.grid.setEnabled(False)
+        self._notice("正在更新回收站…" if action == "move" else "正在校验并处理库内原图…")
+        self.tasks.start(("trash", message), work)
+
     def edit_metadata(self) -> None:
-        if self._busy or not self.model.library or not (ids := self._selected_ids()):
+        if self._busy or self.model.trashed or not self.model.library or not (ids := self._selected_ids()):
             return
         # Pin both the library and selection until the edit has finished.
         self._set_busy(True)
@@ -217,11 +274,13 @@ class MainWindow(QMainWindow):
 
     def reload(self, order: AssetOrder | None = None, *, defer: bool = False) -> None:
         if self.model.library and not self._busy:
+            if self.folders.in_trash != self.model.trashed:
+                self.search.reset(notify=False)
             self.loading.setText("正在读取素材…")
             self.stack.setCurrentWidget(self.loading)
             self.model.load(
                 self.model.library, order or self.model.order, self.folders.folder_id,
-                self.search.query(), defer=defer,
+                self.search.query(), defer=defer, trashed=self.folders.in_trash,
             )
             self._count()
 
@@ -233,6 +292,8 @@ class MainWindow(QMainWindow):
             if not total:
                 if self.model.query.active:
                     self.empty.set_empty_query()
+                elif self.model.trashed:
+                    self.empty.set_empty_trash()
                 elif self.model.folder_id:
                     self.empty.set_empty_folder()
                 else:
@@ -257,6 +318,8 @@ class MainWindow(QMainWindow):
         self.folders.update_actions()
         label = "找到" if self.model.query.active else "共"
         text = f"{label} {self.model.total} 张"
+        if self.model.trashed:
+            text = "回收站    " + text
         self.footer.count.setText(text + (f"    已选 {selected} 张" if selected else ""))
 
     def choose_files(self) -> None:
@@ -334,6 +397,11 @@ class MainWindow(QMainWindow):
                 self.refresh(reload=self.model.query.active or self.model.order == "rating")
             return
         self._set_busy(False)
+        if isinstance(key, tuple) and key[0] == "trash":
+            self.grid.setEnabled(True)
+            self._notice(error or f"{key[1]} {result} 张")
+            self.refresh()
+            return
         if error:
             self._notice(error)
             return
@@ -352,7 +420,7 @@ class MainWindow(QMainWindow):
                 ):
                     self.reload()
         elif key == "library" and isinstance(result, tuple):
-            library, recovered, folders, tags = result
+            library, recovered, purges, folders, tags = result
             self.setWindowTitle(f"{library.name}  ·  Iris")
             self.header.set_library(library.name)
             self.search.reset(notify=False)
@@ -364,7 +432,7 @@ class MainWindow(QMainWindow):
             self.loading.setText("正在读取素材…")
             self.stack.setCurrentWidget(self.loading)
             self.model.load(library, self.model.order)
-            self._report(recovered, recovery=True)
+            self._report(recovered, recovery=True, purges=purges)
         elif isinstance(result, ImportReport):
             self._report(result.results, cancelled=result.cancelled)
             self.search.reset(notify=False)
@@ -373,16 +441,22 @@ class MainWindow(QMainWindow):
     def _report(
         self, items: list[ImportResult] | tuple[ImportResult, ...], *,
         recovery: bool = False, cancelled: bool = False,
+        purges: PurgeRecovery = PurgeRecovery(),
     ) -> None:
         counts = Counter(item.status for item in items)
         labels = {"imported": "已导入", "duplicate": "重复", "in_progress": "待处理",
                   "failed": "失败", "recovered": "已恢复"}
         parts = ["已取消"] if cancelled else []
+        if purges.finished:
+            parts.append(f"已补完永久删除 {purges.finished} 张")
+        if purges.retained:
+            parts.append(f"删除中断，已保留在回收站 {purges.retained} 张")
         parts.extend(f"{title} {counts[key]}" for key, title in labels.items() if counts[key])
         reasons = {
             "invalid_source": "无效的来源文件", "invalid_image": "格式不支持或图片损坏",
             "library_busy": "素材库正忙，请稍后重试", "copy_failed": "复制失败，请检查磁盘空间和权限",
             "source_changed": "源文件已变更", "target_conflict": "已有原图与记录冲突",
+            "in_trash": "相同素材已在回收站，请先恢复",
             "recovery_pending": "请在排除文件占用后重新打开素材库",
             "missing_payload": "未找到暂存文件或原图", "staged_mismatch": "暂存文件校验失败",
         }

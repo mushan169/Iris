@@ -16,6 +16,10 @@ class InvalidImageError(LibraryError):
     """The input cannot be read as a supported static image."""
 
 
+class TrashedAssetError(LibraryError):
+    """A matching original is reserved by the trash until restored or purged."""
+
+
 @dataclass(frozen=True, slots=True)
 class ImageInfo:
     name: str
@@ -47,6 +51,7 @@ class Asset:
     image: ImageInfo
     created_at: datetime
     imported_at: datetime | None
+    deleted_at: datetime | None = None
 
 
 AssetOrder = Literal["newest", "oldest", "name", "size", "rating"]
@@ -119,7 +124,7 @@ class ImportReservation:
 class AssetRepository(Protocol):
     def list_assets(
         self, order: AssetOrder, offset: int, limit: int, folder_id: UUID | None = None,
-        query: AssetQuery = AssetQuery(),
+        query: AssetQuery = AssetQuery(), *, trashed: bool = False,
     ) -> AssetPage: ...
 
     def reserve(self, image: ImageInfo) -> ImportReservation: ...
@@ -130,6 +135,6 @@ class AssetRepository(Protocol):
 
     def finish(self, operation: ImportOperation, error: str | None) -> ImportOperation: ...
 
-    def get_asset(self, asset_id: UUID) -> Asset | None: ...
+    def get_asset(self, asset_id: UUID, *, trashed: bool = False) -> Asset | None: ...
 
     def find_by_sha256(self, sha256: str) -> Asset | None: ...

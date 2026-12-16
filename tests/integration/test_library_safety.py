@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from iris.domain.library import Library, LibraryError
-from iris.services import AssetService, ImageService, ImportService, LibraryService
+from iris.services import AssetService, ImageService, ImportService, LibraryService, TrashService
 
 
 def test_two_creators_cannot_overwrite_each_other(tmp_path: Path) -> None:
@@ -156,6 +156,21 @@ def test_import_never_writes_through_linked_directory(tmp_path: Path, redirect: 
     result = ImportService(library).import_file(source)
     assert result.status == "failed"
     assert not any(outside.iterdir())
+
+
+def test_purge_rejects_redirected_hash_directory(tmp_path: Path) -> None:
+    library = LibraryService().create(tmp_path / "guard.irislib")
+    source = tmp_path / "reference.png"
+    Image.new("RGB", (8, 5)).save(source)
+    asset = ImportService(library).import_file(source).operation.asset
+    trash = TrashService(library)
+    trash.move_to_trash([asset.id])
+    target = library.root / asset.image.relative_path
+    outside = target.parent.rename(tmp_path / "outside")
+    _link_directory(outside, target.parent)
+    with pytest.raises(LibraryError):
+        trash.delete_permanently([asset.id], confirmed=True)
+    assert (outside / target.name).read_bytes() == source.read_bytes()
 
 
 def test_cache_rejects_redirected_hash_directory(tmp_path: Path) -> None:

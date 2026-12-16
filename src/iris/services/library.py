@@ -5,8 +5,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from iris.domain.library import Library, LibraryError, LibraryStore
+from iris.domain.trash import PurgeRecovery
 from iris.infrastructure.storage.library import LocalLibraryStore
 from iris.services.imports import ImportResult, ImportService
+from iris.services.trash import TrashService
 
 
 def _root_path(root: str | Path) -> Path:
@@ -32,11 +34,15 @@ class LibraryService:
         return library
 
     def open(
-        self, root: str | Path, *, on_recovery: Callable[[ImportResult], None] | None = None
+        self, root: str | Path, *, on_recovery: Callable[[ImportResult], None] | None = None,
+        on_purge_recovery: Callable[[PurgeRecovery], None] | None = None,
     ) -> Library:
         """Verify the library and reconcile unfinished local file operations."""
         library = self._store.load(_root_path(root))
         if isinstance(self._store, LocalLibraryStore):
+            purges = TrashService(library).recover_pending()
+            if on_purge_recovery and (purges.finished or purges.retained):
+                on_purge_recovery(purges)
             results = ImportService(library).recover_pending()
             if on_recovery is not None:
                 for result in results:

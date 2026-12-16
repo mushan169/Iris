@@ -9,12 +9,13 @@ from iris.services.assets import AssetService
 
 
 class ImageService:
-    def __init__(self, library: Library) -> None:
+    def __init__(self, library: Library, *, trashed: bool = False) -> None:
         self._library = library
+        self._trashed = trashed
         self._assets = AssetService(library)
 
     def _info(self, asset_id: UUID) -> ImageInfo:
-        asset = self._assets.get_asset(asset_id)
+        asset = self._assets.get_asset(asset_id, trashed=self._trashed)
         if asset is None:
             raise LibraryError("素材不存在或尚未完成导入。")
         return asset.image

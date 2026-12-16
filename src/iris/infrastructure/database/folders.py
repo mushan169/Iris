@@ -31,6 +31,7 @@ class SQLiteFolderRepository(LibraryRepository):
                 FROM folders f
                 LEFT JOIN asset_folders af ON af.folder_id = f.id
                 LEFT JOIN assets a ON a.id = af.asset_id AND a.imported_at IS NOT NULL
+                    AND a.deleted_at IS NULL
                 GROUP BY f.id
                 ORDER BY f.sort_order, f.name_key, f.id
             """).fetchall()
@@ -107,7 +108,7 @@ class SQLiteFolderRepository(LibraryRepository):
             _require_folder(db, folder_id)
             for asset_id in asset_ids:
                 if not db.execute(
-                    "SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL",
+                    "SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL",
                     (str(asset_id),),
                 ).fetchone():
                     raise LibraryError("素材不存在或尚未完成导入，本次归类操作已取消。")

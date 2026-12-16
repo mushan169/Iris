@@ -8,6 +8,7 @@ from iris.services.images import ImageService, Raster, ThumbnailSize
 from iris.services.imports import ImportProgress, ImportReport, ImportResult, ImportService
 from iris.services.library import LibraryService
 from iris.services.metadata import MetadataService
+from iris.services.trash import TrashService
 
 __all__ = [
     "AssetService",
@@ -24,4 +25,5 @@ __all__ = [
     "MetadataPatch",
     "MetadataSelection",
     "MetadataService",
+    "TrashService",
 ]

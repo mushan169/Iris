@@ -138,6 +138,13 @@ class EmptyState(QWidget):
         self.primary.setIcon(icon("image", "#201b33"))
         self.secondary.hide()
 
+    def set_empty_trash(self) -> None:
+        self.title.setText("回收站是空的")
+        self.subtitle.setText("移到这里的素材可以恢复，永久删除前会请你确认。")
+        self.primary.setText("浏览全部素材")
+        self.primary.setIcon(icon("image", "#201b33"))
+        self.secondary.hide()
+
     def set_empty_query(self) -> None:
         self.title.setText("没有匹配的素材")
         self.subtitle.setText("试试更短的关键词，或清除筛选条件。")

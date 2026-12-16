@@ -3,6 +3,7 @@
 import hashlib
 import os
 import struct
+from contextlib import suppress
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -74,10 +75,25 @@ def _cached(path: Path, digest: str, edge: int) -> Image.Image | None:
         return None
 
 
-def _store(library: Library, path: Path, digest: str, image: Image.Image) -> None:
+def discard_thumbnails(library: Library, info: ImageInfo) -> None:
+    """Leave unrecognized files and unavailable caches alone."""
+    for size, edge in _EDGES.items():
+        path = library.root / "thumbnails" / size / info.sha256[:2] / f"{info.sha256}.png"
+        with suppress(OSError, LibraryError):
+            with library_access(library.root) as current:
+                if current.id != library.id:
+                    return
+                check_asset_file(path)
+                original = path.lstat()
+                if _cached(path, info.sha256, edge) is not None:
+                    check_asset_file(path)
+                    undo_creation(path, original)
+
+
+def _store(library: Library, path: Path, info: ImageInfo, image: Image.Image) -> None:
     """Publish a complete cache entry only if this is still the original library."""
     metadata = PngImagePlugin.PngInfo()
-    metadata.add_text("Iris", digest)
+    metadata.add_text("Iris", info.sha256)
     buffer = BytesIO()
     image.save(buffer, "PNG", pnginfo=metadata)
     temp = path.with_name(f"{uuid4().hex}.tmp")
@@ -86,6 +102,8 @@ def _store(library: Library, path: Path, digest: str, image: Image.Image) -> Non
         with library_access(library.root) as current:
             if current.id != library.id:
                 raise LibraryError("素材库已被替换，请重新打开。")
+            # A concurrent purge may have removed the original during decoding.
+            check_asset_file(library.root / info.relative_path)
             check_directory_path(path.parent)
             path.parent.mkdir(parents=True, exist_ok=True)
             with temp.open("xb") as stream:
@@ -124,7 +142,7 @@ def render(library: Library, info: ImageInfo, size: ThumbnailSize | None) -> Ras
             if image is None:
                 image = _decode(original, info, _EDGES[size])
                 image.info.clear()
-                _store(library, path, info.sha256, image)
+                _store(library, path, info, image)
         return Raster(image.width, image.height, image.tobytes())
     except _DECODE_ERRORS as exc:
         raise LibraryError("无法读取图片，请检查原图是否缺失或损坏。") from exc

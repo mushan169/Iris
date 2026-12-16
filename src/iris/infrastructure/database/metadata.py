@@ -46,7 +46,7 @@ class SQLiteMetadataRepository(LibraryRepository):
             for placeholders, ids in _batches(asset_ids):
                 rows = db.execute(
                     "SELECT rating, author, source_url, note FROM assets "
-                    f"WHERE imported_at IS NOT NULL AND id IN ({placeholders})", ids,
+                    f"WHERE imported_at IS NOT NULL AND deleted_at IS NULL AND id IN ({placeholders})", ids,
                 )
                 found = 0
                 for row in rows:
@@ -75,7 +75,7 @@ class SQLiteMetadataRepository(LibraryRepository):
             additions = [_tag_id(db, name, create=True) for name in patch.add_tags]
             removals = [_tag_id(db, name, create=False) for name in patch.remove_tags]
             for placeholders, ids in _batches(asset_ids):
-                visible = f"imported_at IS NOT NULL AND id IN ({placeholders})"
+                visible = f"imported_at IS NOT NULL AND deleted_at IS NULL AND id IN ({placeholders})"
                 found = db.execute(f"SELECT count(*) FROM assets WHERE {visible}", ids).fetchone()[0]
                 _check_count(found, len(ids))
                 if any(field is not None for field in fields):

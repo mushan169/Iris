@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import Event
 from typing import Literal
 
-from iris.domain.assets import ImportOperation, InvalidImageError
+from iris.domain.assets import ImportOperation, InvalidImageError, TrashedAssetError
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.storage.imports import (
     ImportFileError,
@@ -114,6 +114,8 @@ class ImportService:
                 return self._publish(path, operation)
         except InvalidImageError:
             return ImportResult(path, "failed", error="invalid_image")
+        except TrashedAssetError:
+            return ImportResult(path, "failed", error="in_trash")
         except LibraryBusyError:
             return ImportResult(path, "failed", error="library_busy")
         except (OSError, LibraryError):

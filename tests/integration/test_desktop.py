@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageB
 from iris.domain.assets import AssetPage, AssetQuery
 from iris.services import (
     AssetService, FolderService, ImageService, ImportResult, ImportService, LibraryService, Raster,
-    MetadataPatch, MetadataSelection, MetadataService,
+    MetadataPatch, MetadataSelection, MetadataService, TrashService,
 )
 from iris.domain.library import LibraryError
 from iris.ui.folders import FolderPicker
@@ -401,6 +401,84 @@ def metadata_window(window: MainWindow, tmp_path: Path) -> MainWindow:
     wait_for(lambda: window.model.total == 2)
     window.grid.setCurrentIndex(window.model.index(0))
     return window
+
+
+def test_trash_navigation_preview_restore_and_confirm(
+    metadata_window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = metadata_window
+    model, panel = window.model, window.folders
+    original = model.asset(0)
+    workers = []
+    purge = TrashService.delete_permanently
+
+    def record(service: TrashService, ids: tuple, **options: object) -> int:
+        workers.append(get_ident())
+        return purge(service, ids, **options)
+
+    monkeypatch.setattr(TrashService, "delete_permanently", record)
+    window.resize(840, 520)
+    window.grid.setFocus()
+    QTest.keyClick(window.grid, Qt.Key.Key_Delete)
+    wait_for(lambda: model.total == 1 and not window._busy)
+    assert not panel.purge.isVisible() and model.asset(0).id != original.id
+    window.import_paths([tmp_path / original.image.name])
+    wait_for(lambda: not window._busy and model.total == 1)
+    assert "回收站" in window._details
+    panel.trash.click()
+    wait_for(lambda: model.trashed and len(model._cache) == 1)
+    assert panel.trash.isChecked() and not panel.edit_info.isVisible()
+    assert not panel.purge.isEnabled()
+    window.grid.setCurrentIndex(model.index(0))
+    QTest.keyClick(window.grid, Qt.Key.Key_E, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(window.grid, Qt.Key.Key_Delete)
+    assert not window._busy and not window.metadata.isVisible()
+    window.preview.show_row(0)
+    wait_for(lambda: window.preview.actual.isEnabled())
+    window.preview.reject()
+    panel.restore.click()
+    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    assert "回收站" in window.empty.title.text()
+    window.empty.primary.click()
+    wait_for(lambda: model.total == 2)
+    assert model.asset(0) == original
+    window.grid.selectAll()
+    panel.move_to_trash.click()
+    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    panel.trash.click()
+    wait_for(lambda: model.total == 2)
+    window.search.text.setText("光影1")
+    wait_for(lambda: model.total == 1)
+    window.refresh()
+    wait_for(lambda: not window._busy and model.total == 1)
+    assert model.trashed and model.asset(0).id == original.id
+    window.grid.setCurrentIndex(model.index(0))
+    prompts = []
+
+    def respond(confirm: bool) -> None:
+        dialog = QApplication.activeModalWidget()
+        prompts.append((dialog.defaultButton().text(), dialog.text(), dialog.informativeText()))
+        if confirm:
+            next(b for b in dialog.buttons() if b.text() == "永久删除").click()
+        else:
+            QTest.keyClick(dialog, Qt.Key.Key_Return)
+
+    QTimer.singleShot(0, lambda: respond(False))
+    panel.purge.click()
+    default, title, details = prompts[0]
+    assert default == "取消" and "1 张" in title and original.image.name in details
+    assert not workers and not window._busy
+    QTimer.singleShot(0, lambda: respond(True))
+    panel.purge.click()
+    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    assert len(workers) == 1 and workers[0] != get_ident()
+    assert "已永久删除 1 张" in window.footer.message.text()
+    window.empty.primary.click()
+    wait_for(lambda: model.total == 1)
+    assert model.trashed and model.asset(0).id != original.id
+    window.open_library(tmp_path / "新库", create=True)
+    wait_for(lambda: not window._busy and not model.trashed)
+    assert panel.all_assets.isChecked() and not panel.purge.isVisible()
 
 
 def test_edit_all_fields_with_keyboard_and_reopen(
