@@ -5,10 +5,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from PIL import Image
 
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database import library as database
-from iris.services import LibraryService
+from iris.services import AssetService, FolderService, LibraryService
 
 
 @pytest.fixture
@@ -32,10 +33,13 @@ def assert_schema(path: Path, library: Library, version: int) -> None:
         assert rows == [(str(library.id),)]
         tables = db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
         names = {row[0] for row in tables}
-        if version == 1:
-            assert names == {"library_metadata"}
-        else:
-            assert {"assets", "file_operations"} <= names
+        expected = {"library_metadata"}
+        if version >= 2:
+            expected.update(("assets", "file_operations"))
+        if version >= 3:
+            expected.update(("folders", "asset_folders"))
+        assert names == expected
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_open_migrates_once_and_preserves_original_database(legacy_library: Library) -> None:
@@ -43,7 +47,7 @@ def test_open_migrates_once_and_preserves_original_database(legacy_library: Libr
     manifest = (root / "library.json").read_bytes()
     assert legacy_library.format_version == 1
     assert LibraryService().open(root) == legacy_library
-    assert_schema(root / "library.db", legacy_library, 2)
+    assert_schema(root / "library.db", legacy_library, 3)
     (backup,) = (root / "backups").glob("*.db")
     assert_schema(backup, legacy_library, 1)
 
@@ -68,12 +72,13 @@ def test_open_rejects_mismatched_identity_before_migration(legacy_library: Libra
     assert not any((root / "backups").iterdir())
 
 
+@pytest.mark.parametrize("step", ["_migrate_1_to_2", "_migrate_2_to_3"])
 def test_failed_migration_rolls_back_and_retries_with_new_backup(
-    legacy_library: Library, monkeypatch: pytest.MonkeyPatch
+    legacy_library: Library, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
     root = legacy_library.root
     backups = root / "backups"
-    migrate = database._migrate_1_to_2
+    migrate = getattr(database, step)
 
     def fail_after_ddl(connection: sqlite3.Connection) -> None:
         (backup,) = backups.glob("*.db")
@@ -83,7 +88,7 @@ def test_failed_migration_rolls_back_and_retries_with_new_backup(
         raise sqlite3.OperationalError("simulated migration failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(database, "_migrate_1_to_2", fail_after_ddl)
+        patch.setattr(database, step, fail_after_ddl)
         with pytest.raises(LibraryError):
             LibraryService().open(root)
     assert_schema(root / "library.db", legacy_library, 1)
@@ -91,7 +96,45 @@ def test_failed_migration_rolls_back_and_retries_with_new_backup(
     original = first_backup.read_bytes()
 
     assert LibraryService().open(root) == legacy_library
-    assert_schema(root / "library.db", legacy_library, 2)
+    assert_schema(root / "library.db", legacy_library, 3)
     assert first_backup.read_bytes() == original
     (second_backup,) = set(backups.glob("*.db")) - {first_backup}
     assert_schema(second_backup, legacy_library, 1)
+
+
+def test_v2_upgrade_preserves_imported_image_and_backup(legacy_library: Library, tmp_path: Path) -> None:
+    root = legacy_library.root
+    source = tmp_path / "速写.png"
+    Image.new("RGB", (24, 36), "teal").save(source)
+    image = AssetService.inspect(source)
+    target = root / image.relative_path
+    target.parent.mkdir()
+    target.write_bytes(source.read_bytes())
+    asset_id, operation_id = uuid4(), uuid4()
+    timestamp = "2026-12-15T06:00:00+00:00"
+    with database.transaction(root / "library.db", write=True) as db:
+        database._migrate_1_to_2(db)
+        db.execute(
+            "INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(asset_id), image.sha256, image.relative_path.as_posix(), image.name, image.format,
+             image.width, image.height, image.byte_size, timestamp, timestamp),
+        )
+        db.execute(
+            "INSERT INTO file_operations VALUES (?, 'import', ?, ?, ?, 'completed', NULL, ?)",
+            (str(operation_id), str(asset_id), f"staging/{operation_id}.part",
+             image.relative_path.as_posix(), timestamp),
+        )
+
+    library = LibraryService().open(root)
+    assert_schema(root / "library.db", library, 3)
+    (backup,) = (root / "backups").glob("library-v2-*.db")
+    assert_schema(backup, library, 2)
+    with database.transaction(backup, write=False) as db:
+        assert db.execute("SELECT id FROM assets").fetchall() == [(str(asset_id),)]
+    asset = AssetService(library).get_operation(operation_id).asset
+    assert asset.id == asset_id and asset.image == image
+    folders = FolderService(library)
+    folders.add_assets(folders.create("人体").id, [asset_id])
+    assert FolderService(LibraryService().open(root)).list_folders()[0].asset_count == 1
+    assert target.read_bytes() == source.read_bytes()
+    assert list((root / "backups").iterdir()) == [backup]

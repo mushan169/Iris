@@ -1,34 +1,40 @@
 """Iris desktop library browser."""
 
 from collections import Counter
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from threading import Event
+from uuid import UUID
 
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QLabel, QMainWindow, QPlainTextEdit, QPushButton,
+    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from iris import __version__
 from iris.domain.assets import AssetOrder
+from iris.domain.folders import Folder
 from iris.domain.library import Library
-from iris.services import ImportProgress, ImportReport, ImportResult, ImportService, LibraryService
+from iris.services import (
+    FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
+)
 from iris.ui.asset_model import AssetModel
 from iris.ui.controls import EmptyState, Footer, Header
+from iris.ui.folders import FolderPanel
 from iris.ui.grid import AssetGrid
 from iris.ui.preview import Preview
 from iris.ui.style import STYLE, icon
 from iris.ui.tasks import Tasks
 
 
-def _open(path: Path, create: bool) -> tuple[Library, list[ImportResult]]:
+def _open(path: Path, create: bool) -> tuple[Library, list[ImportResult], tuple[Folder, ...]]:
     recovered: list[ImportResult] = []
     service = LibraryService()
     library = service.create(path) if create else service.open(path, on_recovery=recovered.append)
-    return library, recovered
+    return library, recovered, FolderService(library).list_folders()
 
 
 class MainWindow(QMainWindow):
@@ -55,6 +61,7 @@ class MainWindow(QMainWindow):
         self.footer = Footer()
         self.empty = EmptyState()
         self.grid = AssetGrid(self.model)
+        self.folders = FolderPanel(self._selected_ids)
         self.stack = QStackedWidget()
         self.loading = QLabel("正在读取素材…")
         self.loading.setTextFormat(Qt.TextFormat.PlainText)
@@ -67,7 +74,11 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.header)
-        layout.addWidget(self.stack, 1)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.addWidget(self.folders)
+        body.addWidget(self.stack, 1)
+        layout.addLayout(body, 1)
         layout.addWidget(self.footer)
         self.stack.setContentsMargins(14, 8, 14, 8)
         self.footer.hide()
@@ -78,10 +89,10 @@ class MainWindow(QMainWindow):
         self.header.files.clicked.connect(self.choose_files)
         self.header.folder.clicked.connect(self.choose_folder)
         self.header.sort_changed.connect(self.reload)
-        self.header.reload.clicked.connect(lambda: self.reload())
-        self.empty.primary.clicked.connect(
-            lambda: self.choose_files() if self.model.library else self.choose_library(True)
-        )
+        self.header.reload.clicked.connect(self.refresh)
+        self.folders.navigate.connect(self.reload)
+        self.folders.edit.connect(self._edit_folders)
+        self.empty.primary.clicked.connect(self._primary)
         self.empty.secondary.clicked.connect(
             lambda: self.choose_folder() if self.model.library else self.choose_library(False)
         )
@@ -96,7 +107,29 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+O"), self, activated=partial(self.choose_library, False))
         QShortcut(QKeySequence("Ctrl+N"), self, activated=partial(self.choose_library, True))
         QShortcut(QKeySequence("Ctrl+I"), self, activated=self.choose_files)
-        QShortcut(QKeySequence("F5"), self, activated=self.reload)
+        QShortcut(QKeySequence("F5"), self, activated=self.refresh)
+
+    def _primary(self) -> None:
+        if self.model.folder_id:
+            self.folders.show_all()
+        elif self.model.library:
+            self.choose_files()
+        else:
+            self.choose_library(True)
+
+    def _selected_ids(self) -> tuple[UUID, ...]:
+        return tuple(self.model.asset(index.row()).id for index in self.grid.selectedIndexes())
+
+    def _edit_folders(self, work: Callable[[], object], message: str, reload: bool) -> None:
+        if not self._busy:
+            self._set_busy(True)
+            self._notice("正在更新文件夹…")
+            self.tasks.start(("edit", message, reload), work)
+
+    def refresh(self, *, reload: bool = True) -> None:
+        if self.model.library and not self._busy:
+            self._set_busy(True)
+            self.tasks.start(("folders", reload), self.folders.service.list_folders)
 
     def choose_library(self, create: bool) -> None:
         if self._busy:
@@ -113,6 +146,7 @@ class MainWindow(QMainWindow):
         # New imports can shift offsets. Resume paging with a fresh list after the batch.
         self.model.paging_paused = importing
         self.header.setEnabled(not busy)
+        self.folders.setEnabled(not busy)
         self.empty.setEnabled(not busy)
         self.footer.busy(importing)
         if busy:
@@ -130,17 +164,24 @@ class MainWindow(QMainWindow):
         if self.model.library and not self._busy:
             self.loading.setText("正在读取素材…")
             self.stack.setCurrentWidget(self.loading)
-            self.model.load(self.model.library, order or self.model.order)
+            self.model.load(self.model.library, order or self.model.order, self.folders.folder_id)
+            self._count()
 
     def _page_loaded(self, total: int) -> None:
         if self._closing:
             return
         self._count()
         if self.stack.currentWidget() != self.grid:
+            if not total:
+                if self.model.folder_id:
+                    self.empty.set_empty_folder()
+                else:
+                    self.empty.set_library(True)
             self.stack.setCurrentWidget(self.grid if total else self.empty)
             if total:
                 self.grid.scrollToTop()
-                self.grid.setFocus()
+                if not self.folders.tree.hasFocus():
+                    self.grid.setFocus()
 
     def _page_failed(self, error: str) -> None:
         if not self.model.rowCount():
@@ -151,6 +192,8 @@ class MainWindow(QMainWindow):
 
     def _count(self) -> None:
         selected = len(self.grid.selectionModel().selectedIndexes())
+        self.folders.has_selection = bool(selected)
+        self.folders.update_actions()
         text = f"共 {self.model.total} 张"
         self.footer.count.setText(text + (f"    已选 {selected} 张" if selected else ""))
 
@@ -208,17 +251,28 @@ class MainWindow(QMainWindow):
             self.footer.message.setText(f"正在导入  {progress.processed} / {progress.total}")
 
     @Slot(object, object, str)
-    def _finished(self, key: str, result: object, error: str) -> None:
+    def _finished(self, key: str | tuple, result: object, error: str) -> None:
         if self._closing:
             return
         self._set_busy(False)
         if error:
             self._notice(error)
             return
-        if key == "library" and isinstance(result, tuple):
-            library, recovered = result
+        if isinstance(key, tuple):
+            if key[0] == "edit":
+                _, message, reload = key
+                self._notice(f"{message} {result} 张" if isinstance(result, int) else message)
+                self.refresh(reload=reload)
+            elif key[0] == "folders" and isinstance(result, tuple):
+                self.folders.populate(result)
+                if key[1] or self.folders.folder_id != self.model.folder_id:
+                    self.reload()
+        elif key == "library" and isinstance(result, tuple):
+            library, recovered, folders = result
             self.setWindowTitle(f"{library.name}  ·  Iris")
             self.header.set_library(library.name)
+            self.folders.service = FolderService(library)
+            self.folders.populate(folders, reset=True)
             self.empty.set_library(True)
             self.loading.setText("正在读取素材…")
             self.stack.setCurrentWidget(self.loading)
@@ -226,7 +280,7 @@ class MainWindow(QMainWindow):
             self._report(recovered, recovery=True)
         elif isinstance(result, ImportReport):
             self._report(result.results, cancelled=result.cancelled)
-            self.reload()
+            self.folders.show_all()
 
     def _report(
         self, items: list[ImportResult] | tuple[ImportResult, ...], *,

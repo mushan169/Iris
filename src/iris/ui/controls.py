@@ -121,6 +121,8 @@ class EmptyState(QWidget):
         self.set_library(False)
 
     def set_library(self, opened: bool) -> None:
+        self.secondary.show()
+        self.primary.setIcon(icon("plus", "#201b33"))
         self.title.setText("素材库还是空的" if opened else "从素材库开始")
         self.subtitle.setText(
             "将图片或文件夹拖到这里，原文件会保留在原处。"
@@ -128,6 +130,13 @@ class EmptyState(QWidget):
         )
         self.primary.setText("导入图片" if opened else "新建素材库")
         self.secondary.setText("导入文件夹" if opened else "打开素材库")
+
+    def set_empty_folder(self) -> None:
+        self.title.setText("此文件夹中还没有素材")
+        self.subtitle.setText("在全部素材中选图，点击「添加到文件夹」即可归类。")
+        self.primary.setText("浏览全部素材")
+        self.primary.setIcon(icon("image", "#201b33"))
+        self.secondary.hide()
 
 
 class Footer(QWidget):

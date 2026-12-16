@@ -28,7 +28,7 @@ SQLite 迁移 `0 → 1` 在事务中创建 `library_metadata` 表并插入一行
 
 ### M1-02 数据库版本 2
 
-新库按顺序执行 `0 → 1 → 2`。打开旧库时，先以只读连接核对清单、库身份、数据库版本、`quick_check` 和外键。确认是第 1 版后开启 `BEGIN IMMEDIATE` 并复核版本与身份，通过独立只读连接调用 SQLite 备份 API，将原库保存为 `backups/library-v1-<随机标识>.db`。建表、建索引和更新 `user_version` 在同一事务中完成。迁移出错时回滚并保留已有备份，未知版本拒绝写入。
+M1-02 至 M1-05 的新库按顺序执行 `0 → 1 → 2`。打开旧库时，先以只读连接核对清单、库身份、数据库版本、`quick_check` 和外键。确认是第 1 版后开启 `BEGIN IMMEDIATE` 并复核版本与身份，通过独立只读连接调用 SQLite 备份 API，将原库保存为 `backups/library-v1-<随机标识>.db`。建表、建索引和更新 `user_version` 在同一事务中完成。迁移出错时回滚并保留已有备份，未知版本拒绝写入。
 
 | 表 | 已实现字段和约束 |
 | --- | --- |
@@ -39,13 +39,25 @@ SQLite 迁移 `0 → 1` 在事务中创建 `library_metadata` 表并插入一行
 
 `prepare_import` 在写事务内查重。已有 `pending` 记录时返回 `in_progress`，已完成时返回 `duplicate`。新任务返回 `reserved` 并写入 `pending`。`complete_import` 在原图校验通过后同步写入 `imported_at` 和 `completed`。`fail_import` 将操作标为 `failed` 并记录短错误码，重试保留资产 ID 和失败日志，分配新操作 ID。相同的终态可重复确认，已失败的操作不能发布后续重试的结果。
 
+### M2-01 数据库版本 3（当前）
+
+新库执行 `0 → 1 → 2 → 3`。旧库沿用上述检查和加锁流程，在升级事务中按原始版本保存一份 `backups/library-v1-<随机标识>.db` 或 `backups/library-v2-<随机标识>.db`。从第 1 版升级时连续执行两步迁移，任一步失败都回滚到第 1 版。升级不更改 `library.json`、原图路径、资产 UUID 或已有导入日志。重开已升级的库不会再创建备份。
+
+| 表 | 字段与约束 |
+| --- | --- |
+| `folders` | `id` 为非空 UUID 文本主键，`parent_id` 自引用，顶层为 NULL。`name` 为展示名，`name_key` 为比较键。`sort_order` 默认为 0，同级依次按顺序值、比较键和 UUID 排列 |
+| `asset_folders` | `asset_id` 和 `folder_id` 分别引用资产和文件夹，组成联合主键。反向索引 `folder_assets(folder_id, asset_id)` 支持按文件夹读取。删除任一端只级联清理关联行 |
+
+- 名称去除首尾空白并采用 Unicode NFC 规范化，拒绝空名和控制字符。比较键由 `casefold()` 生成。唯一索引 `folder_sibling(coalesce(parent_id, ''), name_key)` 用空字符串表示顶层，解决 SQLite 唯一索引允许多个 NULL 的问题。
+- 新建时要求上级已存在。插入和移动触发器用递归查询沿目标上级向上查找，遇到自身即中止。查询使用 `UNION` 去重，避免损坏链导致重复遍历。开库时还会从顶层向下统计可达节点，拒绝已有的循环。`folder_children(parent_id)` 用于查找下级。
+- `ON DELETE RESTRICT` 保护有子文件夹的节点。只允许将已完成导入的素材加入文件夹。批量变更在一笔事务中进行，遇到无效素材时整批回滚。重复添加或移出未关联素材不会增加变更数。
+- 计数与分页都限定直接关联且 `imported_at IS NOT NULL` 的素材。文件夹操作只更新 SQLite，不创建同名磁盘目录，也不移动或删除原图。
+
 ## 2. 后续核心表与字段
 
 | 表 | 主要字段及约束 | 版本 |
 | --- | --- | --- |
 | assets | 扩展 deleted_at、rating、note、author、source_url | 0.2 |
-| folders | id PK, parent_id FK nullable, name, sort_order | 0.2 |
-| asset_folders | asset_id FK, folder_id FK, composite PK | 0.2 |
 | tag_groups | id PK, name | 0.2 |
 | tags | id PK, name, group_id FK nullable, color | 0.2 |
 | asset_tags | asset_id FK, tag_id FK, source, composite PK | 0.2 |

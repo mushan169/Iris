@@ -21,15 +21,21 @@
 
 M1-04 扩展 `AssetService.list_assets`。在同一读事务中查询可见总数与当前页，按导入时间、文件名或大小排序，用 UUID 作为同值时的第二排序键。排序表达式来自固定映射。`ImageService.thumbnail` 和 `preview` 只接受已发布的资产 ID，交由存储层读取图片，返回不依赖 Qt 的 RGBA 像素。
 
+M2-01 新增 `FolderService` 和 `FolderRepository` 协议。`SQLiteFolderRepository` 和资产仓储共用 `LibraryRepository`，复用库锁、身份校验和每次调用独立的连接。将循环检查放在 SQLite 触发器内，使移动和检查共享同一写事务，避免两个并发请求相互形成循环。以父节点 ID 表示层级，移动时只更新一行，子树和素材关联随节点保留。文件夹名只用作显示及比较，不参与路径拼接。
+
+文件夹树一次查询各节点及直接关联数，按上级在前的顺序返回，避免逐节点请求。网格使用 `AssetService.list_assets(folder_id=...)` 保留已有的分页、排序和预览逻辑。直接归类的范围使「从当前文件夹移出」指向唯一的关联。删除只允许无下级的节点，避免误删整棵子树的归类信息。
+
 以下服务待实现。
 
 - AssetService 后续增加元数据编辑、回收站和恢复。
-- FolderService / TagService：组织关系管理、禁止循环层级。
+- TagService 管理标签和素材的关联。
 - SearchService：普通过滤、语义检索、以图搜图；统一返回资产 ID 与可选分数。
 - EmbeddingService：按模型版本进行编码、增量索引和重建；向量不与资产 CRUD 强耦合。
 - BackupService：一致性备份、临时位置恢复、校验后切换。
 
 ## 3. Qt UI 与并发
+
+M2-01 的 `FolderPanel` 在主线程处理树选择与对话框。读取文件夹、层级编辑和批量归类与开库、导入共用串行任务队列。归类成功后刷新数量，保持网格多选，便于继续添加到其他文件夹。移出素材或删除当前文件夹后重新加载网格。切换文件夹时递增列表请求版本，旧页及旧缩略图不会进入新视图。
 
 M1-04 网格采用 `QListView`、`QAbstractListModel` 和 `QStyledItemDelegate`。`fetchMore` 默认每页读取 96 条元数据，绘制可见单元格时才请求缩略图。导入期间暂停请求下一页，批次结束后刷新，避免新增记录改变分页偏移量。为滚动条预留固定宽度，避免列数随滚动条显隐变化。
 

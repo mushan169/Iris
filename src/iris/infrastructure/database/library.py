@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -92,6 +92,56 @@ def _migrate_1_to_2(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 2")
 
 
+def _migrate_2_to_3(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE folders (
+            id TEXT PRIMARY KEY NOT NULL CHECK (id <> ''),
+            parent_id TEXT REFERENCES folders(id) ON DELETE RESTRICT,
+            name TEXT NOT NULL CHECK (length(name) > 0),
+            name_key TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            CHECK (parent_id <> id)
+        )
+    """)
+    # NULL parents must also share a unique namespace. Empty IDs are forbidden.
+    connection.execute("""
+        CREATE UNIQUE INDEX folder_sibling ON folders(coalesce(parent_id, ''), name_key)
+    """)
+    connection.execute("CREATE INDEX folder_children ON folders(parent_id)")
+    # Foreign keys alone allow a cycle inside one multi-row INSERT.
+    for trigger, event in (("folder_insert", "INSERT"), ("folder_move", "UPDATE OF parent_id")):
+        connection.execute(f"""
+            CREATE TRIGGER {trigger} BEFORE {event} ON folders
+            WHEN NEW.parent_id IS NOT NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'folder cycle') WHERE NEW.id IN (
+                    WITH RECURSIVE ancestors(id) AS (
+                        SELECT NEW.parent_id
+                        UNION
+                        SELECT f.parent_id FROM folders f JOIN ancestors a ON f.id = a.id
+                    )
+                    SELECT id FROM ancestors
+                );
+            END
+        """)
+    connection.execute("""
+        CREATE TABLE asset_folders (
+            asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+            folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+            PRIMARY KEY (asset_id, folder_id)
+        ) WITHOUT ROWID
+    """)
+    connection.execute("CREATE INDEX folder_assets ON asset_folders(folder_id, asset_id)")
+    connection.execute("PRAGMA user_version = 3")
+
+
+def _upgrade(connection: sqlite3.Connection, version: int) -> None:
+    if version == 1:
+        _migrate_1_to_2(connection)
+    if version <= 2:
+        _migrate_2_to_3(connection)
+
+
 def initial_database(library_id: UUID) -> bytes:
     """Build only the empty database in memory, ready for exclusive file creation."""
     with closing(sqlite3.connect(":memory:")) as connection:
@@ -99,27 +149,33 @@ def initial_database(library_id: UUID) -> bytes:
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             _migrate_0_to_1(connection, library_id)
-            _migrate_1_to_2(connection)
+            _upgrade(connection, 1)
         return connection.serialize()
 
 
-def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_v1: bool = False) -> int:
+def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: bool = False) -> int:
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version != SCHEMA_VERSION and not (allow_v1 and version == 1):
+    if version != SCHEMA_VERSION and not (allow_upgrade and version in (1, 2)):
         raise UnsupportedVersionError(f"不支持素材库数据库版本 {version}。")
-    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+    schema = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'trigger')")
+    objects = set(schema)
+    tables = {name for kind, name in objects if kind == "table"}
     if "library_metadata" not in tables:
         raise LibraryError("数据库缺少素材库标识表。")
     identity = db.execute("SELECT singleton, library_id FROM library_metadata")
     if identity.fetchmany(2) != [(1, str(library_id))]:
         raise LibraryError("数据库与素材库标识不一致。")
-    if version == 2 and not {"assets", "file_operations"} <= tables:
+    if version >= 2 and not {"assets", "file_operations"} <= tables:
         raise LibraryError("素材库缺少资产表或操作日志表。")
+    if version >= 3 and not {"folders", "asset_folders"} <= tables:
+        raise LibraryError("素材库缺少文件夹表或归类关系表。")
+    if version >= 3 and not {("trigger", "folder_insert"), ("trigger", "folder_move")} <= objects:
+        raise LibraryError("素材库缺少文件夹循环检查。")
     return version
 
 
-def _backup_v1(path: Path) -> None:
-    backup = path.parent / "backups" / f"library-v1-{uuid4().hex}.db"
+def _backup(path: Path, version: int) -> None:
+    backup = path.parent / "backups" / f"library-v{version}-{uuid4().hex}.db"
     backup.touch(exist_ok=False)
     # The migration holds a reserved write lock. Read its pre-migration snapshot
     # through a separate connection so backup() never waits on its own writer.
@@ -129,15 +185,25 @@ def _backup_v1(path: Path) -> None:
 
 
 def verify_database(path: Path, library_id: UUID) -> None:
-    """Verify first, then upgrade only a known, matching v1 database."""
+    """Back up the verified original once, even across multiple migration steps."""
     with transaction(path, write=False) as db:
-        version = check_identity(db, library_id, allow_v1=True)
+        version = check_identity(db, library_id, allow_upgrade=True)
         if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
             raise LibraryError("素材库数据库完整性检查失败。")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise LibraryError("素材库数据库外键检查失败。")
-    if version == 1:
+        if version >= 3 and db.execute("""
+            WITH RECURSIVE tree(id) AS (
+                SELECT id FROM folders WHERE parent_id IS NULL
+                UNION ALL
+                SELECT f.id FROM folders f JOIN tree t ON f.parent_id = t.id
+            )
+            SELECT (SELECT count(*) FROM tree) <> (SELECT count(*) FROM folders)
+        """).fetchone()[0]:
+            raise LibraryError("素材库的文件夹层级存在循环。")
+    if version < SCHEMA_VERSION:
         with transaction(path, write=True) as db:
-            if check_identity(db, library_id, allow_v1=True) == 1:
-                _backup_v1(path)
-                _migrate_1_to_2(db)
+            if check_identity(db, library_id, allow_upgrade=True) != version:
+                raise LibraryError("数据库版本已变化，请重新打开素材库。")
+            _backup(path, version)
+            _upgrade(db, version)

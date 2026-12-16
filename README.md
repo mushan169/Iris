@@ -2,7 +2,7 @@
 
 面向绘画学习者、插画师和视觉创作者的本地优先桌面素材管理工具。
 
-**M1 基础素材管理已通过验收。** 桌面端支持创建和切换素材库、批量导入、查重、缩略图网格和原图预览。重新打开素材库时会检查中断的导入。在 Windows 11 上完成了三轮 1,000 张合成图片测试，重启和同卷移动后所有原图摘要均一致。
+**M2-01 已完成多级虚拟文件夹。** 可以把同一张图放进「人体动态」和「光影」等多个文件夹，库内只保留一份原图。桌面端也支持创建和切换素材库、批量导入、查重、缩略图网格和原图预览。M1 已通过三轮 Windows 千张合成图验收。
 
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
@@ -64,6 +64,9 @@ PyTorch、CUDA 和 FAISS 的选型与验证安排在 V0.3。
 2. 点击「导入图片」多选图片，点击「导入文件夹」递归扫描，或拖入本地文件和文件夹。Iris 在库内保存副本。底栏显示进度、重复和失败数，点击「详情」查看失败项。取消后已完成的图片会保留。
 3. 在网格中单击选图，按住 Ctrl 或 Shift 可多选。右上角按导入时间、文件名或文件大小排序。拖动右下角滑块调整网格大小。缩略图按需生成，缓存丢失时会从原图重建。
 4. 双击图片或按空格、Enter 预览原图。滚轮缩放，按住鼠标左键拖动平移。点击「100%」按屏幕实际像素查看，点击「适应窗口」查看全图。左右方向键切换图片，Esc 返回网格。
+5. 在左栏「虚拟文件夹」旁点击「＋」新建顶层文件夹。右键点击文件夹，或选中后点击「⋯」，可以新建子文件夹、重命名、移动或删除。移动时选择「顶层」可将子文件夹移到最外层。
+6. 在网格选图，点击左下角「添加到文件夹…」并选择目标。选中状态会保留，可继续添加到其他文件夹。点击左栏文件夹查看直接归入的图片，数量不含子文件夹。批量导入结束后回到「全部素材」，再按需归类。
+7. 「从当前文件夹移出」只解除选中图片与该文件夹的关联。删除文件夹需确认，原图及其他归类会保留。有子文件夹时，请先移走或删除子文件夹。
 
 常用快捷键包括 `Ctrl+N` 新建、`Ctrl+O` 打开、`Ctrl+I` 导入图片、`F5` 刷新列表。网格中按 `Esc` 可清除选择。若原图缺失或损坏，请先保留原库，核查原图后刷新。缩略图不能替代原图。
 
@@ -93,7 +96,37 @@ with TemporaryDirectory() as folder:
 
 无效路径、非空建库目标和损坏的库会触发 `iris.domain.library.LibraryError`。不支持的版本会触发其子类 `UnsupportedVersionError`。具体格式与检查规则见[数据库设计](docs/database_design.md)。
 
-首次打开 M1-01 的旧库会将原数据库备份到库内 `backups/`，再把 SQLite 结构升级到第 2 版。库 UUID 和 `library.json` 格式版本保持为原值。旧版程序只支持第 1 版数据库。
+首次打开 M1 的第 1 或第 2 版数据库时，Iris 会将原数据库备份到库内 `backups/`，再升级到第 3 版。库 UUID 和 `library.json` 格式版本不变。M1 程序无法打开升级后的数据库。库内备份仅含 SQLite 数据，完整备份还需保留清单和原图。
+
+### 虚拟文件夹
+
+`FolderService.list_folders()` 按上级在前的顺序返回文件夹及直接归类数量。添加或移出素材时传入素材 UUID，返回实际变化的数量。以下示例演示如何在临时库中将一张图归入两个文件夹。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+from iris.services import AssetService, FolderService, ImportService, LibraryService
+
+with TemporaryDirectory() as folder:
+    base = Path(folder)
+    source = base / "暖光.png"
+    Image.new("RGB", (64, 48), "orange").save(source)
+    library = LibraryService().create(base / "练习.irislib")
+    ImportService(library).import_file(source)
+    assets = AssetService(library)
+    image = assets.list_assets().items[0]
+    folders = FolderService(library)
+    light = folders.create("光影")
+    sunset = folders.create("日落", parent_id=light.id)
+    colors = folders.create("配色")
+    folders.add_assets(sunset.id, [image.id])
+    folders.add_assets(colors.id, [image.id])
+    assert assets.list_assets(folder_id=sunset.id).items == (image,)
+    folders.remove_assets(sunset.id, [image.id])
+    assert assets.list_assets(folder_id=colors.id).items == (image,)
+```
 
 ### 批量导入图片
 
@@ -169,4 +202,4 @@ with TemporaryDirectory() as folder:
 
 在项目根目录运行 `python -X utf8 -m scripts.benchmark_m1` 可复现 M1 完整验收。脚本只处理临时生成的数据。小样本与结果说明见[开发辅助脚本](scripts/README.md)。
 
-下一任务为 M2-01，涵盖多级虚拟文件夹、素材与文件夹的多对多关联以及循环检查。详见[迭代路线](docs/roadmap.md)。
+下一任务为 M2-02，涵盖标签、评分、作者、备注、来源和批量编辑。详见[迭代路线](docs/roadmap.md)。

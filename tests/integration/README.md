@@ -7,3 +7,5 @@ M1-03 在 [test_imports.py](test_imports.py) 中实际复制合成图片，验�
 M1-04 的 [test_browsing.py](test_browsing.py) 检查分页、原图校验、缓存重建、透明度和 EXIF 方向。[test_desktop.py](test_desktop.py) 在 Qt 离屏事件循环下验证桌面交互，未安装 PySide6 时跳过该模块。可单独运行 `python -X utf8 -m pytest -q tests/integration/test_desktop.py -W error`。通过 `$env:QT_SCALE_FACTOR='1.5'` 可在独立 PowerShell 会话中额外测试高 DPI。
 
 M1-05 的 [test_m1_benchmark.py](test_m1_benchmark.py) 在安装 PySide6 时使用 8 张独立图片和 8 个对照文件，验证压测脚本的进程重启、整库移动、重复导入、报告和临时目录清理。日常测试只检查正确性，不设置耗时阈值。完整 1,000 张验收单独运行 `python -X utf8 -m scripts.benchmark_m1`，见[复现说明](../../scripts/README.md)。
+
+M2-01 的 [test_folders.py](test_folders.py) 验证多级文件夹、同名冲突、循环、并发移动、批量归类回滚、整库移动和原图保护。[test_library_migration.py](test_library_migration.py) 覆盖第 1、2 版数据库备份升级到第 3 版和失败回滚。[test_desktop.py](test_desktop.py) 验证侧栏、对话框、筛选分页及切库。可运行 `python -X utf8 -m pytest -q -W error tests/integration/test_folders.py tests/integration/test_library_migration.py tests/integration/test_desktop.py`。

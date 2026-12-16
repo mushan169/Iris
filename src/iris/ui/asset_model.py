@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from functools import partial
+from uuid import UUID
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QPixmap
@@ -22,6 +23,7 @@ class AssetModel(QAbstractListModel):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.library: Library | None = None
+        self.folder_id: UUID | None = None
         self.order: AssetOrder = "newest"
         self.size: ThumbnailSize = "small"
         self.total = 0
@@ -38,11 +40,14 @@ class AssetModel(QAbstractListModel):
         self.tasks = Tasks(self, 3)
         self.tasks.finished.connect(self._receive, Qt.ConnectionType.QueuedConnection)
 
-    def load(self, library: Library, order: AssetOrder = "newest") -> None:
+    def load(
+        self, library: Library, order: AssetOrder = "newest", folder_id: UUID | None = None
+    ) -> None:
         self.beginResetModel()
         self._revision += 1
         self.tasks.pool.clear()
         self.library, self.order = library, order
+        self.folder_id = folder_id
         self._items.clear()
         self.total = 0
         self._loading = False
@@ -81,7 +86,10 @@ class AssetModel(QAbstractListModel):
         self._loading = True
         self.tasks.start(
             (self._revision, None, None),
-            partial(AssetService(self.library).list_assets, order=self.order, offset=self.rowCount()),
+            partial(
+                AssetService(self.library).list_assets, order=self.order,
+                offset=self.rowCount(), folder_id=self.folder_id,
+            ),
             priority=1,
         )
 

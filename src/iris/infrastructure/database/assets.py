@@ -1,17 +1,14 @@
 """Short, per-call SQLite transactions for import reservations and publication."""
 
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from iris.domain.assets import (
     Asset, AssetOrder, AssetPage, ImageInfo, ImportOperation, ImportReservation,
 )
-from iris.domain.library import Library, LibraryError
-from iris.infrastructure.database.library import check_identity, transaction
-from iris.infrastructure.storage.library import library_access
+from iris.domain.library import LibraryError
+from iris.infrastructure.database.access import LibraryRepository
 
 _OPERATIONS = """
     SELECT a.*, o.id AS operation_id, o.staged_path, o.target_path, o.state, o.error,
@@ -62,25 +59,10 @@ def _get_operation(db: sqlite3.Connection, operation_id: UUID) -> ImportOperatio
     return _operation(row)
 
 
-class SQLiteAssetRepository:
-    def __init__(self, library: Library) -> None:
-        self.library = library
-
-    @contextmanager
-    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        root = self.library.root
-        try:
-            with library_access(root) as library:
-                if library.id != self.library.id:
-                    raise LibraryError("素材库已被替换，请重新打开。")
-                with transaction(root / "library.db", write=write) as db:
-                    check_identity(db, self.library.id)
-                    db.row_factory = sqlite3.Row
-                    yield db
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            raise LibraryError("无法访问素材库或导入记录。") from exc
-
-    def list_assets(self, order: AssetOrder, offset: int, limit: int) -> AssetPage:
+class SQLiteAssetRepository(LibraryRepository):
+    def list_assets(
+        self, order: AssetOrder, offset: int, limit: int, folder_id: UUID | None = None
+    ) -> AssetPage:
         # Only fixed SQL fragments can enter ORDER BY. UUID breaks ties across pages.
         sort = {
             "newest": "imported_at DESC",
@@ -91,12 +73,15 @@ class SQLiteAssetRepository:
         if sort is None or offset < 0 or not 1 <= limit <= 500:
             raise ValueError("无效的素材排序或分页参数。")
         with self._connect() as db:
-            total = db.execute(
-                "SELECT count(*) FROM assets WHERE imported_at IS NOT NULL"
-            ).fetchone()[0]
+            source = "FROM assets WHERE imported_at IS NOT NULL"
+            params = ()
+            if folder_id is not None:
+                source += " AND id IN (SELECT asset_id FROM asset_folders WHERE folder_id = ?)"
+                params = (str(folder_id),)
+            total = db.execute(f"SELECT count(*) {source}", params).fetchone()[0]
             rows = db.execute(
-                "SELECT * FROM assets WHERE imported_at IS NOT NULL "
-                f"ORDER BY {sort}, id LIMIT ? OFFSET ?", (limit, offset),
+                f"SELECT * {source} ORDER BY {sort}, id LIMIT ? OFFSET ?",
+                (*params, limit, offset),
             )
             return AssetPage(tuple(_asset(row) for row in rows), total)
 

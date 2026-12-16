@@ -13,10 +13,13 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QEventLoop, QMimeData, QPointF, QTimer, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPlainTextEdit
 
 from iris.domain.assets import AssetPage
-from iris.services import AssetService, ImageService, ImportResult, ImportService, LibraryService, Raster
+from iris.services import (
+    AssetService, FolderService, ImageService, ImportResult, ImportService, LibraryService, Raster,
+)
+from iris.ui.folders import FolderPicker
 from iris.ui.main_window import MainWindow
 
 
@@ -230,6 +233,159 @@ def test_desktop_cancel_keeps_first_file_and_skips_the_rest(
     assert "已取消" in window.footer.message.text()
     assert window.model.asset(0).image.name == "0.png"
     assert not AssetService(library).pending_imports()
+
+
+def test_folder_navigation_multi_select_move_and_delete(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = LibraryService().create(tmp_path / "folders")
+    sources = tmp_path / "input"
+    sources.mkdir()
+    for i in range(3):
+        Image.new("RGB", (40 + i, 50)).save(sources / f"{i}.png")
+    ImportService(library).import_paths(sources)
+    workers = []
+    original = FolderService.list_folders
+
+    def record(service: FolderService) -> tuple:
+        workers.append(get_ident())
+        return original(service)
+
+    monkeypatch.setattr(FolderService, "list_folders", record)
+    panel, model = window.folders, window.model
+    assert not panel.isVisible()
+    window.open_library(library.root)
+    wait_for(lambda: model.rowCount() == 3)
+    assert panel.isVisible() and panel.hint.isVisible() and panel.all_assets.isChecked()
+    names = iter(["人物", "动态", "姿势", "光影", "人物"])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kw: (next(names), True))
+    panel.create.click()
+    wait_for(lambda: len(panel.folders) == 1)
+    parent = panel.folders[0]
+    panel.tree.setCurrentItem(panel.tree.items[parent.id])
+    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    assert "文件夹" in window.empty.title.text() and panel.more.isEnabled()
+    panel.menu.actions()[0].trigger()
+    wait_for(lambda: len(panel.folders) == 2)
+    child = panel.folders[1]
+    assert child.parent_id == parent.id
+    panel.tree.setCurrentItem(panel.tree.items[child.id])
+    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    panel.menu.actions()[1].trigger()
+    wait_for(lambda: panel.tree.items[child.id].text(0) == "姿势")
+    window.empty.primary.click()
+    wait_for(lambda: model.rowCount() == 3)
+    panel.create.click()
+    wait_for(lambda: len(panel.folders) == 3)
+    light = next(f for f in panel.folders if f.name == "光影")
+    panel.create.click()
+    wait_for(lambda: not window._busy)
+    assert "同名" in window.footer.message.text() and len(panel.folders) == 3
+
+    window.grid.selectAll()
+    assert panel.add.isEnabled()
+    picked = []
+
+    def choose() -> None:
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, FolderPicker):
+            picked.append(set(dialog.tree.items))
+            dialog.tree.setCurrentItem(dialog.tree.items[destination.id])
+            dialog.confirm.click()
+
+    for destination in [child, light]:
+        QTimer.singleShot(0, choose)
+        panel.add.click()
+        wait_for(lambda: not window._busy)
+        assert panel.tree.items[destination.id].text(1) == "3"
+        assert len(window.grid.selectedIndexes()) == 3
+
+    panel.tree.setCurrentItem(panel.tree.items[child.id])
+    wait_for(lambda: model.folder_id == child.id and model.rowCount() == 3)
+    window.header.sort.menu().actions()[2].trigger()
+    wait_for(lambda: model.rowCount() == 3 and model.asset(0).image.name == "0.png")
+    window.grid.setCurrentIndex(model.index(0))
+    assert panel.remove.isEnabled()
+    panel.remove.click()
+    wait_for(lambda: model.rowCount() == 2)
+    assert model.folder_id == child.id and panel.tree.items[light.id].text(1) == "3"
+    destination = light
+    panel.tree.setCurrentItem(panel.tree.items[parent.id])
+    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    QTimer.singleShot(0, choose)
+    panel.menu.actions()[2].trigger()
+    wait_for(lambda: not window._busy)
+    assert picked[-1] == {light.id}
+    assert panel.tree.items[parent.id].parent() == panel.tree.items[light.id]
+    panel.tree.setCurrentItem(panel.tree.items[child.id])
+    wait_for(lambda: model.rowCount() == 2)
+
+    def respond() -> None:
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            if confirm:
+                next(b for b in dialog.buttons() if b.text() == "删除文件夹").click()
+            else:
+                dialog.defaultButton().click()
+
+    for confirm in (False, True):
+        QTimer.singleShot(0, respond)
+        panel.menu.actions()[-1].trigger()
+        wait_for(lambda: not window._busy)
+        assert (child.id not in panel.tree.items) == confirm
+    assert panel.folder_id == parent.id
+    panel.all_assets.click()
+    wait_for(lambda: model.folder_id is None and model.total == 3)
+    assert workers and get_ident() not in workers
+    second = LibraryService().create(tmp_path / "second")
+    window.open_library(second.root)
+    wait_for(lambda: model.library == second and window.stack.currentWidget() == window.empty)
+    assert not panel.tree.items and panel.all_assets.isChecked()
+
+
+def test_folder_filter_survives_paging_sort_refresh_and_library_switch(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = LibraryService().create(tmp_path / "first")
+    sources = tmp_path / "files"
+    sources.mkdir()
+    for i in range(8):
+        Image.new("RGB", (30, i + 1)).save(sources / f"{i}.png")
+    ImportService(library).import_paths(sources)
+    folders = FolderService(library)
+    target = folders.create("光影")
+    assets = AssetService(library).list_assets(order="name").items
+    members = assets[::2]
+    folders.add_assets(target.id, [a.id for a in members])
+    original = AssetService.list_assets
+
+    def tiny_pages(service: AssetService, **options: object) -> AssetPage:
+        return original(service, limit=2, **options)
+
+    monkeypatch.setattr(AssetService, "list_assets", tiny_pages)
+    window.open_library(library.root)
+    model = window.model
+    wait_for(lambda: model.total == 8)
+    tree = window.folders.tree
+    tree.setCurrentItem(tree.items[target.id])
+    window.header.sort.menu().actions()[2].trigger()
+    wait_for(lambda: model.total == 4)
+    if model.canFetchMore():
+        model.fetchMore()
+    wait_for(lambda: model.rowCount() == 4)
+    assert tuple(model.asset(i) for i in range(4)) == members
+    assert window.grid.visualRect(model.index(3)).top() == window.grid.visualRect(model.index(0)).top()
+    folders.remove_assets(target.id, [members[0].id])
+    window.header.reload.click()
+    wait_for(lambda: model.total == 3 and tree.items[target.id].text(1) == "3")
+    assert model.folder_id == target.id and model.asset(0) == members[1]
+    window.open_library(tmp_path / "missing")
+    wait_for(lambda: not window._busy)
+    assert model.folder_id == target.id and window.folders.folder_id == target.id
+    second = LibraryService().create(tmp_path / "other")
+    window.open_library(second.root)
+    wait_for(lambda: model.library == second and window.stack.currentWidget() == window.empty)
+    assert not tree.items and model.folder_id is None and window.folders.all_assets.isChecked()
 
 
 def test_window_closes_during_background_work() -> None:

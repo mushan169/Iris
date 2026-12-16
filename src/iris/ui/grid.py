@@ -78,7 +78,9 @@ class AssetGrid(QListView):
 
     def set_width(self, width: int) -> None:
         self._width = width
-        available = max(1, self.viewport().width())
+        # Qt's icon layout wraps the last cell when its right edge exactly
+        # matches the viewport (e.g. four columns beside the folder panel).
+        available = max(1, self.viewport().width() - 1)
         columns = max(1, round(available / width))
         cell = available // columns
         grid = QSize(cell, round(cell * 0.76) + 38)

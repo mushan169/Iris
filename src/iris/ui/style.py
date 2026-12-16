@@ -10,6 +10,16 @@ QMainWindow, QDialog, QWidget#canvas, QListView { background: #17181d; }
 QWidget { color: #f3f3f7; font-family: "Microsoft YaHei UI"; font-size: 13px; }
 QWidget#header { background: #202126; border-bottom: 1px solid #303138; }
 QWidget#footer { background: #202126; border-top: 1px solid #303138; }
+QWidget#sidebar { background: #1e1f25; border-right: 1px solid #303138; }
+QPushButton#allAssets { text-align: left; padding-left: 12px; background: transparent; border-color: transparent; }
+QPushButton#allAssets:hover { background: #303139; }
+QPushButton#allAssets:checked { background: #38334d; color: #e0d8ff; }
+QPushButton#allAssets:focus { border-color: #9d8ce9; }
+QTreeWidget { background: transparent; border: none; outline: none; show-decoration-selected: 1; }
+QTreeWidget::item { height: 34px; color: #d1d2dc; }
+QTreeWidget::item:hover { background: #303139; }
+QTreeWidget::item:selected { background: #38334d; color: #e0d8ff; }
+QLineEdit { background: #22232a; border: 1px solid #676378; padding: 7px; border-radius: 4px; }
 QLabel#brand { font-family: "Segoe UI"; font-size: 22px; font-weight: 700; }
 QLabel#title { font-size: 24px; font-weight: 600; }
 QLabel#muted { color: #a6a8b5; }
@@ -30,6 +40,7 @@ QPushButton:disabled, QPushButton#flat:disabled { color: #81838e; background: #2
 QMenu { background: #292a32; border: 1px solid #40424b; padding: 5px; }
 QMenu::item { padding: 8px 25px; border-radius: 4px; }
 QMenu::item:selected { background: #48425e; }
+QMenu::item:disabled { color: #81838e; }
 QPlainTextEdit { background: #22232a; border: 1px solid #393a43; padding: 8px; }
 QListView, QGraphicsView { outline: none; border: none; }
 QScrollBar:vertical { background: transparent; width: 10px; }
@@ -37,6 +48,10 @@ QScrollBar::handle:vertical { background: #494a55; border-radius: 4px; min-heigh
 QScrollBar::handle:vertical:disabled { background: transparent; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QTreeWidget QScrollBar:horizontal { background: transparent; height: 9px; }
+QTreeWidget QScrollBar::handle:horizontal { background: #494a55; border-radius: 4px; min-width: 24px; }
+QTreeWidget QScrollBar::add-line:horizontal, QTreeWidget QScrollBar::sub-line:horizontal { width: 0; }
+QTreeWidget QScrollBar::add-page:horizontal, QTreeWidget QScrollBar::sub-page:horizontal { background: transparent; }
 QSlider::groove:horizontal { background: #494a55; height: 4px; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #ac99f7; border-radius: 2px; }
 QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #d5caff; }
@@ -68,6 +83,10 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
         elif name == "folder":
             _line(p, (2, 19), (2, 5), (9, 5), (11, 8), (21, 8), (21, 11))
             _line(p, (2, 19), (5, 11), (23, 11), (20, 19), (2, 19))
+        elif name == "more":
+            p.setBrush(QColor(color))
+            for x in (4, 12, 20):
+                p.drawEllipse(QPointF(x, 12), 0.9, 0.9)
         elif name == "sort":
             _line(p, (3, 6), (14, 6))
             _line(p, (3, 11), (11, 11))

@@ -82,7 +82,9 @@ class ImportReservation:
 
 
 class AssetRepository(Protocol):
-    def list_assets(self, order: AssetOrder, offset: int, limit: int) -> AssetPage: ...
+    def list_assets(
+        self, order: AssetOrder, offset: int, limit: int, folder_id: UUID | None = None
+    ) -> AssetPage: ...
 
     def reserve(self, image: ImageInfo) -> ImportReservation: ...
 
