@@ -15,7 +15,7 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPlainTextEdit
 
-from iris.domain.assets import AssetPage
+from iris.domain.assets import AssetPage, AssetQuery
 from iris.services import (
     AssetService, FolderService, ImageService, ImportResult, ImportService, LibraryService, Raster,
     MetadataPatch, MetadataSelection, MetadataService,
@@ -542,6 +542,120 @@ def test_metadata_cancel_protects_unsaved_changes(metadata_window: MainWindow) -
     panel.cancel.click()
     assert not window._busy and not panel.isVisible()
     assert MetadataService(window.model.library).read(ids).author == ""
+
+
+def test_search_filter_folder_empty_reset_and_library_switch(
+    metadata_window: MainWindow, tmp_path: Path
+) -> None:
+    window = metadata_window
+    model, search = window.model, window.search
+    library = model.library
+    keys = [model.asset(i).id for i in range(2)]
+    folders = FolderService(library)
+    folder = folders.create("夜景")
+    folders.add_assets(folder.id, keys[:1])
+    MetadataService(library).update(
+        keys[:1], MetadataPatch(author="插画师甲", rating=4, add_tags=("暖光",))
+    )
+    window.refresh()
+    wait_for(lambda: not window._busy and model.total == 2)
+    window.resize(840, 520)
+    QTest.keyClick(window.grid, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    assert search.text.hasFocus()
+    search.text.setText("光影")
+    wait_for(lambda: model.total == 2 and model.query.text == "光影")
+    assert search.text.hasFocus()
+    search.field.setCurrentIndex(search.field.findData("author"))
+    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    assert "没有匹配" in window.empty.title.text()
+    search.text.setText("插画")
+    QTest.keyClick(search.text, Qt.Key.Key_Return)
+    search.tag.setCurrentIndex(search.tag.findData("暖光"))
+    search.rating.setCurrentIndex(search.rating.findData(4))
+    search.orientation.setCurrentIndex(search.orientation.findData("landscape"))
+    search.format.setCurrentIndex(search.format.findData("PNG"))
+    window.folders.tree.setCurrentItem(window.folders.tree.items[folder.id])
+    window.header.sort.menu().actions()[-1].trigger()
+    wait_for(lambda: model.total == 1 and model.order == "rating")
+    assert model.query == AssetQuery(
+        text="插画", field="author", tag="暖光", rating=4, orientation="landscape", format="PNG"
+    )
+    assert model.asset(0).id == keys[0] and model.folder_id == folder.id
+    assert "找到 1 张" in window.footer.count.text()
+    window.refresh()
+    wait_for(lambda: not window._busy and model.total == 1)
+    assert model.query == search.query() and model.query.tag == "暖光"
+    search.rating.setCurrentIndex(search.rating.findData(0))
+    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    assert model.query.rating == 0
+    window.empty.primary.click()
+    wait_for(lambda: model.total == 1 and model.query == AssetQuery())
+    assert model.folder_id == folder.id
+    window.folders.all_assets.click()
+    wait_for(lambda: model.total == 2)
+    search.text.setText("甲")
+    wait_for(lambda: model.total == 1)
+    window.open_library(tmp_path / "missing")
+    wait_for(lambda: not window._busy)
+    assert model.total == 1 and search.query().text == "甲"
+    window.open_library(tmp_path / "empty", create=True)
+    wait_for(lambda: model.library != library and window.stack.currentWidget() == window.empty)
+    assert search.tag.count() == 1 and search.query() == model.query == AssetQuery()
+
+
+def test_edit_while_filtered_updates_membership_and_tag_choices(metadata_window: MainWindow) -> None:
+    window = metadata_window
+    search = window.search
+    search.rating.setCurrentIndex(search.rating.findData(0))
+    wait_for(lambda: window.model.total == 2 and window.model.query.rating == 0)
+    window.grid.setCurrentIndex(window.model.index(0))
+    first = window.model.asset(0).id
+    window.edit_metadata()
+    wait_for(window.metadata.isVisible)
+    window.metadata.rating.stars[2].click()
+    window.metadata.tags.entry.setText("新标签")
+    window.metadata.save.click()
+    wait_for(lambda: not window._busy and window.model.total == 1)
+    assert window.model.asset(0).id != first
+    assert search.tag.findData("新标签") > 0
+    search.clear.click()
+    wait_for(lambda: window.model.total == 2)
+    search.tag.setCurrentIndex(search.tag.findData("新标签"))
+    wait_for(lambda: window.model.total == 1)
+    assert window.model.asset(0).id == first
+    search.focus_search()
+    QTest.keyClick(search.text, Qt.Key.Key_Escape)
+    wait_for(lambda: window.model.total == 2)
+    assert window.model.query == AssetQuery()
+
+
+def test_late_query_cannot_replace_current_results(
+    metadata_window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = metadata_window
+    started, release = Event(), Event()
+    workers = []
+    original = AssetService.list_assets
+
+    def delayed(service: AssetService, *, query: AssetQuery, **options: object) -> AssetPage:
+        workers.append(get_ident())
+        if query.text == "光影0":
+            started.set()
+            assert release.wait(10)
+        return original(service, query=query, **options)
+
+    monkeypatch.setattr(AssetService, "list_assets", delayed)
+    try:
+        window.search.text.setText("光影0")
+        wait_for(started.is_set)
+        window.search.text.setText("光影1")
+        wait_for(lambda: window.model.total == 1)
+    finally:
+        release.set()
+    wait_for(lambda: window.model.tasks.pool.activeThreadCount() == 0)
+    QApplication.processEvents()
+    assert window.model.rowCount() == 1 and window.model.asset(0).image.name == "光影1.png"
+    assert get_ident() not in workers
 
 
 def test_window_closes_during_background_work() -> None:

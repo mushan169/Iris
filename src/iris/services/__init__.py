@@ -1,5 +1,6 @@
 """Application services for Iris."""
 
+from iris.domain.assets import AssetQuery
 from iris.domain.metadata import MetadataPatch, MetadataSelection
 from iris.services.assets import AssetService
 from iris.services.folders import FolderService
@@ -10,6 +11,7 @@ from iris.services.metadata import MetadataService
 
 __all__ = [
     "AssetService",
+    "AssetQuery",
     "FolderService",
     "ImageService",
     "Raster",

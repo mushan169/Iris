@@ -5,10 +5,11 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from iris.domain.assets import (
-    Asset, AssetOrder, AssetPage, ImageInfo, ImportOperation, ImportReservation,
+    Asset, AssetOrder, AssetPage, AssetQuery, ImageInfo, ImportOperation, ImportReservation,
 )
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
+from iris.infrastructure.database.search import asset_filter, fold_text
 
 # Keep user notes out of grid, import journal and thumbnail reads.
 _COLUMNS = (
@@ -66,7 +67,8 @@ def _get_operation(db: sqlite3.Connection, operation_id: UUID) -> ImportOperatio
 
 class SQLiteAssetRepository(LibraryRepository):
     def list_assets(
-        self, order: AssetOrder, offset: int, limit: int, folder_id: UUID | None = None
+        self, order: AssetOrder, offset: int, limit: int, folder_id: UUID | None = None,
+        query: AssetQuery = AssetQuery(),
     ) -> AssetPage:
         # Only fixed SQL fragments can enter ORDER BY. UUID breaks ties across pages.
         sort = {
@@ -74,15 +76,18 @@ class SQLiteAssetRepository(LibraryRepository):
             "oldest": "imported_at ASC",
             "name": "name COLLATE NOCASE ASC",
             "size": "byte_size DESC",
+            "rating": "rating DESC",
         }.get(order)
-        if sort is None or offset < 0 or not 1 <= limit <= 500:
+        if (
+            sort is None or type(offset) is not int or type(limit) is not int
+            or not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= 500
+        ):
             raise ValueError("无效的素材排序或分页参数。")
+        predicate, params = asset_filter(query, folder_id)
+        source = f"FROM assets AS a WHERE {predicate}"
         with self._connect() as db:
-            source = "FROM assets AS a WHERE imported_at IS NOT NULL"
-            params = ()
-            if folder_id is not None:
-                source += " AND id IN (SELECT asset_id FROM asset_folders WHERE folder_id = ?)"
-                params = (str(folder_id),)
+            if query.text.strip():
+                db.create_function("iris_fold", 1, fold_text, deterministic=True)
             total = db.execute(f"SELECT count(*) {source}", params).fetchone()[0]
             rows = db.execute(
                 f"SELECT {_COLUMNS} {source} ORDER BY {sort}, id LIMIT ? OFFSET ?",

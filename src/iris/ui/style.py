@@ -11,6 +11,13 @@ STYLE = """
 QMainWindow, QDialog, QWidget#canvas, QListView { background: #17181d; }
 QWidget { color: #f3f3f7; font-family: "Microsoft YaHei UI"; font-size: 13px; }
 QWidget#header { background: #202126; border-bottom: 1px solid #303138; }
+QWidget#search { background: #1e1f25; border-bottom: 1px solid #303138; }
+QLineEdit#keywords { background: #16171b; border: 1px solid #40424c; border-radius: 6px;
+    padding: 0 7px; min-height: 32px; placeholder-text-color: #9596a5; }
+QLineEdit#keywords:focus { border-color: #a793f5; }
+QComboBox QAbstractItemView { background: #292a32; border: 1px solid #41424b;
+    selection-background-color: #48425e; selection-color: #f3f3f7; padding: 4px; }
+QComboBox QAbstractItemView::item { min-height: 28px; padding: 2px 6px; }
 QWidget#footer { background: #202126; border-top: 1px solid #303138; }
 QWidget#sidebar { background: #1e1f25; border-right: 1px solid #303138; }
 QWidget#metadata { background: #1e1f25; border-left: 1px solid #303138; }
@@ -121,6 +128,9 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
             p.setBrush(QColor(color))
             for x in (4, 12, 20):
                 p.drawEllipse(QPointF(x, 12), 0.9, 0.9)
+        elif name == "search":
+            p.drawEllipse(QPointF(10, 10), 6.5, 6.5)
+            _line(p, (15, 15), (21, 21))
         elif name == "sort":
             _line(p, (3, 6), (14, 6))
             _line(p, (3, 11), (11, 11))

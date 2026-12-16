@@ -49,7 +49,42 @@ class Asset:
     imported_at: datetime | None
 
 
-AssetOrder = Literal["newest", "oldest", "name", "size"]
+AssetOrder = Literal["newest", "oldest", "name", "size", "rating"]
+SearchField = Literal["all", "name", "tag", "author", "note", "source_url"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AssetQuery:
+    """One literal phrase plus optional exact filters, combined by intersection."""
+
+    text: str = ""
+    field: SearchField = "all"
+    tag: str | None = None
+    rating: int | None = None
+    format: str | None = None
+    orientation: Literal["landscape", "portrait", "square"] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str) or "\x00" in self.text:
+            raise ValueError("搜索词必须是有效文本。")
+        if self.field not in ("all", "name", "tag", "author", "note", "source_url"):
+            raise ValueError("无效的搜索范围。")
+        if self.tag is not None and (
+            not isinstance(self.tag, str) or not self.tag.strip() or "\x00" in self.tag
+        ):
+            raise ValueError("无效的标签条件。")
+        if self.rating is not None and (type(self.rating) is not int or not 0 <= self.rating <= 5):
+            raise ValueError("评分必须是 0 到 5 的整数。")
+        if self.format is not None and self.format not in SUPPORTED_FORMATS:
+            raise ValueError("无效的图片格式。")
+        if self.orientation not in (None, "landscape", "portrait", "square"):
+            raise ValueError("无效的图片方向。")
+
+    @property
+    def active(self) -> bool:
+        return self.rating is not None or bool(
+            self.text.strip() or self.tag or self.format or self.orientation
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +118,8 @@ class ImportReservation:
 
 class AssetRepository(Protocol):
     def list_assets(
-        self, order: AssetOrder, offset: int, limit: int, folder_id: UUID | None = None
+        self, order: AssetOrder, offset: int, limit: int, folder_id: UUID | None = None,
+        query: AssetQuery = AssetQuery(),
     ) -> AssetPage: ...
 
     def reserve(self, image: ImageInfo) -> ImportReservation: ...

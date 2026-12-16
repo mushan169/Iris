@@ -4,10 +4,10 @@ from collections import OrderedDict
 from functools import partial
 from uuid import UUID
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt, Signal, Slot
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QPixmap
 
-from iris.domain.assets import Asset, AssetOrder, AssetPage
+from iris.domain.assets import Asset, AssetOrder, AssetPage, AssetQuery
 from iris.domain.library import Library
 from iris.services import AssetService, ImageService, Raster, ThumbnailSize
 from iris.ui.tasks import Tasks, pixmap
@@ -24,6 +24,10 @@ class AssetModel(QAbstractListModel):
         super().__init__(parent)
         self.library: Library | None = None
         self.folder_id: UUID | None = None
+        self.query = AssetQuery()
+        self._delay = QTimer(self)
+        self._delay.setSingleShot(True)
+        self._delay.timeout.connect(self.fetchMore)
         self.order: AssetOrder = "newest"
         self.size: ThumbnailSize = "small"
         self.total = 0
@@ -41,19 +45,28 @@ class AssetModel(QAbstractListModel):
         self.tasks.finished.connect(self._receive, Qt.ConnectionType.QueuedConnection)
 
     def load(
-        self, library: Library, order: AssetOrder = "newest", folder_id: UUID | None = None
+        self, library: Library, order: AssetOrder = "newest", folder_id: UUID | None = None,
+        query: AssetQuery = AssetQuery(), *, defer: bool = False,
     ) -> None:
         self.beginResetModel()
+        self._delay.stop()
         self._revision += 1
         self.tasks.pool.clear()
         self.library, self.order = library, order
         self.folder_id = folder_id
+        self.query = query
         self._items.clear()
         self.total = 0
         self._loading = False
         self._clear_images()
         self.endResetModel()
-        self.fetchMore()
+        if defer:
+            self._delay.start(220)
+        else:
+            self.fetchMore()
+
+    def stop_pending_read(self) -> None:
+        self._delay.stop()
 
     def _clear_images(self) -> None:
         self._image_revision += 1
@@ -88,7 +101,7 @@ class AssetModel(QAbstractListModel):
             (self._revision, None, None),
             partial(
                 AssetService(self.library).list_assets, order=self.order,
-                offset=self.rowCount(), folder_id=self.folder_id,
+                offset=self.rowCount(), folder_id=self.folder_id, query=self.query,
             ),
             priority=1,
         )

@@ -68,7 +68,7 @@ class Header(QWidget):
         self.sort = MenuButton("sort", "最新导入     ")
         sorting = QMenu(self)
         for title, order in [("最新导入", "newest"), ("最早导入", "oldest"),
-                             ("文件名称", "name"), ("文件最大", "size")]:
+                             ("文件名称", "name"), ("文件最大", "size"), ("评分最高", "rating")]:
             action = sorting.addAction(title)
             action.setData(order)
         sorting.triggered.connect(self._sort)
@@ -136,6 +136,13 @@ class EmptyState(QWidget):
         self.subtitle.setText("在全部素材中选图，点击「添加到文件夹」即可归类。")
         self.primary.setText("浏览全部素材")
         self.primary.setIcon(icon("image", "#201b33"))
+        self.secondary.hide()
+
+    def set_empty_query(self) -> None:
+        self.title.setText("没有匹配的素材")
+        self.subtitle.setText("试试更短的关键词，或清除筛选条件。")
+        self.primary.setText("清除搜索和筛选")
+        self.primary.setIcon(icon("reload", "#201b33"))
         self.secondary.hide()
 
 

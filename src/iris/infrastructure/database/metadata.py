@@ -35,6 +35,10 @@ def _tag_id(db: sqlite3.Connection, name: str, *, create: bool) -> str | None:
 
 
 class SQLiteMetadataRepository(LibraryRepository):
+    def list_tags(self) -> tuple[str, ...]:
+        with self._connect() as db:
+            return tuple(row[0] for row in db.execute("SELECT name FROM tags ORDER BY name_key"))
+
     def read(self, asset_ids: tuple[UUID, ...]) -> MetadataSelection:
         with self._connect() as db:
             common = {}

@@ -19,6 +19,9 @@ class MetadataService:
     def __init__(self, library: Library, repository: MetadataRepository | None = None) -> None:
         self._repository = repository if repository is not None else SQLiteMetadataRepository(library)
 
+    def list_tags(self) -> tuple[str, ...]:
+        return self._repository.list_tags()
+
     def read(self, asset_ids: Iterable[UUID]) -> MetadataSelection:
         return self._repository.read(_selection(asset_ids))
 
