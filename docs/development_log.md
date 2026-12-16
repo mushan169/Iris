@@ -354,3 +354,29 @@ Windows 11，Conda `iris`，Python 3.12.16。`git pull --ff-only` 确认基线�
 首次运行迁移用例时，第 4 版样例未指定 `asset_tags` 的插入列，已改为显式列名。首次执行 `python -m pytest tests/integration/test_trash.py` 时，Windows 对改名后的原图用 `fstat` 和 `lstat` 返回不同的 ctime，导致 5 个用例误报。现用同一接口对比时间戳，另用文件句柄校验身份并计算摘要。小窗口中当前节点在侧栏高度变化后会自动滚入视野。
 
 永久删除会先校验整批，再逐张提交，已完成项无法回滚。无法识别的缩略图及既有备份可能保留。测试覆盖文件移除前后两个提交边界，未模拟断电或 SQLite 自身提交过程中断。下一步为 M3-01 独立模型实验。
+
+## 2026-12-16 · M3-01 · 本地图文模型对比
+
+**范围与环境**
+
+在 M2-04 本地提交 `fb05522` 后，按用户要求开始 M3-01。先阅读 `docs/ai_design.md`，检查设备、本机缓存和已安装的运行库。获得用户明确同意后，只从 Hugging Face 下载 CLIP ViT-B/32 与 Chinese-CLIP ViT-B/16 的固定版本配置、词表和 PyTorch 权重。共约 1.36 GB，已校验下载内容。全程只用本地合成图，未上传素材或路径。
+
+- 新增 `experiments/clip_retrieval/` 离线实验、依赖清单和[操作说明](../experiments/clip_retrieval/README.md)，结果与许可核查见[实测报告](benchmarks/m3-01.md)。版本、权重摘要、预处理、双语查询名次和耗时记录在[原始结果](benchmarks/m3-01.json)及报告内。桌面程序、数据库结构和正式包依赖保持不变。
+- 初次借用本机 Python 3.12.13 环境的 PyTorch 做探测，`pip check` 报告 d2l 与 Jupyter、NumPy 等 7 项已有版本冲突。改用 Conda `iris` 的 Python 3.12.16 创建独立 `local_data/m3-01`，保留原环境，清理本次临时探测环境。
+- PyTorch 官方 CUDA 安装包下载速度约 0.1 MB/s，已停止该次下载。复用本机已安装的 `torch 2.12.1+cu130` 同平台同 ABI 文件，按原安装记录逐一校验 11,932 个文件的大小和 SHA-256，经临时本地 wheel 安装到独立环境。该检查验证了与本机已有文件的一致性。复现说明提供官方安装路径，本次未完成从零下载官方 wheel 的验证。
+
+**执行结果**
+
+| 命令或检查 | 结果 |
+| --- | --- |
+| `nvidia-smi` 与实验环境 `python -X utf8 -m experiments.clip_retrieval --probe --device cuda` | RTX 5070 Ti Laptop，驱动 616.56，计算能力 12.0，CUDA 13.0 构建，GPU 矩阵计算通过 |
+| `python -X utf8 -m experiments.clip_retrieval --device cuda` 和 `--device cpu` | 每模型 12 张合成图、24 条中英文查询，两端名次逐一相同。两组向量均为 512 维 float32。中文首位命中分别为 1/12 和 12/12，英文均为 12/12。GPU 每批前向耗时中位数为 24.33 和 81.95 毫秒，PyTorch 峰值显存为 645.1 和 892.5 MiB |
+| 异常分支 | 缺少模型目录时报告缺失文件，不创建目录。隐藏 CUDA 设备时自动选 CPU，强制选 CUDA 时明确失败。验证向量归一化及对非法维度、零向量、NaN 和无穷值的拦截 |
+| 基础环境 `python -X utf8 -m pytest -q -rs --tb=short -W error` | 157 项通过，1 项因已安装 PySide6 跳过。包含合成样本、目标排名、快照校验及缺少 PyTorch 的用例 |
+| 两环境 `python -m pip check`、实验依赖离线 dry-run、`python -X utf8 -m compileall -q src scripts tests experiments` | 依赖和编译检查通过。未安装 PyTorch 的基础环境可运行 `python -m iris --version`。README 4 段示例和本地文档链接已核对 |
+
+直接运行 `pytest -q tests/unit/test_clip_experiment.py` 首次因项目根目录未加入导入路径导致收集失败。仅调整 pytest 的 `pythonpath`，重跑 4 项通过。正式包仍仅从 `src` 构建。
+
+**边界与下一步**
+
+几何图结果不代表绘画场景效果，未确定产品默认模型。模型卡缺少独立的权重许可字段，不随软件分发。未实现桌面语义搜索或索引。下一任务为 M3-02，定义模型接口、模型与预处理版本、向量持久化和任务状态。

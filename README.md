@@ -4,6 +4,8 @@
 
 **M2-04 已支持回收站、批量恢复和确认后永久删除。** 桌面端支持建库、批量导入、查重、多重归类、批量编辑、关键词搜索、组合筛选、缩略图网格和原图预览。
 
+**M3-01 已完成离线模型实验。** CLIP 和 Chinese-CLIP 已分别在本机 CPU 和 GPU 上验证。可查看[对比结果](docs/benchmarks/m3-01.md)和[复现命令](experiments/clip_retrieval/README.md)。桌面版继续使用关键词检索，日常管理无需安装 PyTorch 或下载模型。
+
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
 - 长期特色：色彩、构图、姿态分析与绘画参考板。
@@ -225,4 +227,4 @@ with TemporaryDirectory() as folder:
 
 在项目根目录运行 `python -X utf8 -m scripts.benchmark_m1` 可复现 M1 完整验收。脚本只处理临时生成的数据。小样本与结果说明见[开发辅助脚本](scripts/README.md)。
 
-下一任务为 M3-01，在独立实验中验证本地推理环境并对比 CLIP 与 Chinese-CLIP。详见[迭代路线](docs/roadmap.md)。
+下一任务 M3-02 将定义模型接口、特征空间版本、向量持久化和任务状态。详见[迭代路线](docs/roadmap.md)。

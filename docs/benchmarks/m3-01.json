@@ -1,0 +1,139 @@
+[
+  {
+    "runtime": {
+      "python": "3.12.16",
+      "platform": "Windows",
+      "torch": "2.12.1+cu130",
+      "cuda_build": "13.0",
+      "cuda_available": true,
+      "device": "cuda",
+      "transformers": "4.57.6",
+      "numpy": "2.5.0",
+      "pillow": "12.2.0",
+      "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+      "capability": [12, 0],
+      "total_mib": 12199
+    },
+    "models": [
+      {
+        "repo": "openai/clip-vit-base-patch32",
+        "revision": "3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268",
+        "weights_sha256": "a63082132ba4f97a80bea76823f544493bffa8082296d62d71581a4feff1576f",
+        "config_sha256": "7bef1bb6365bb6c3f7fb312da67c856fc15365a47163fac44d985782fd0a84f3",
+        "processor": "CLIPImageProcessor",
+        "tokenizer": "CLIPTokenizer",
+        "input_shape": [12, 3, 224, 224],
+        "dimension": 512,
+        "dtype": "torch.float32",
+        "normalization": "L2",
+        "queries": 24,
+        "zh": {
+          "top1": 1,
+          "top3": 3,
+          "ranks": [1, 6, 7, 2, 9, 7, 3, 8, 5, 5, 11, 12]
+        },
+        "en": {
+          "top1": 12,
+          "top3": 12,
+          "ranks": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        },
+        "forward_ms": [19.06, 24.33, 29.41],
+        "median_ms": 24.33,
+        "peak_mib": 645.1
+      },
+      {
+        "repo": "OFA-Sys/chinese-clip-vit-base-patch16",
+        "revision": "36e679e65c2a2fead755ae21162091293ad37834",
+        "weights_sha256": "7b7b583c210c867410bc6bdb8a55fe14eec62999e0a9ea31ff222dc501f9cfbe",
+        "config_sha256": "dfbb75f0a66621140058748d7f5ce0c1c9b8dee84474a87a9785ca15d65a9ff6",
+        "processor": "ChineseCLIPImageProcessor",
+        "tokenizer": "BertTokenizer",
+        "input_shape": [12, 3, 224, 224],
+        "dimension": 512,
+        "dtype": "torch.float32",
+        "normalization": "L2",
+        "queries": 24,
+        "zh": {
+          "top1": 12,
+          "top3": 12,
+          "ranks": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        },
+        "en": {
+          "top1": 12,
+          "top3": 12,
+          "ranks": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        },
+        "forward_ms": [80.02, 81.95, 83.18],
+        "median_ms": 81.95,
+        "peak_mib": 892.5
+      }
+    ]
+  },
+  {
+    "runtime": {
+      "python": "3.12.16",
+      "platform": "Windows",
+      "torch": "2.12.1+cu130",
+      "cuda_build": "13.0",
+      "cuda_available": true,
+      "device": "cpu",
+      "transformers": "4.57.6",
+      "numpy": "2.5.0",
+      "pillow": "12.2.0"
+    },
+    "models": [
+      {
+        "repo": "openai/clip-vit-base-patch32",
+        "revision": "3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268",
+        "weights_sha256": "a63082132ba4f97a80bea76823f544493bffa8082296d62d71581a4feff1576f",
+        "config_sha256": "7bef1bb6365bb6c3f7fb312da67c856fc15365a47163fac44d985782fd0a84f3",
+        "processor": "CLIPImageProcessor",
+        "tokenizer": "CLIPTokenizer",
+        "input_shape": [12, 3, 224, 224],
+        "dimension": 512,
+        "dtype": "torch.float32",
+        "normalization": "L2",
+        "queries": 24,
+        "zh": {
+          "top1": 1,
+          "top3": 3,
+          "ranks": [1, 6, 7, 2, 9, 7, 3, 8, 5, 5, 11, 12]
+        },
+        "en": {
+          "top1": 12,
+          "top3": 12,
+          "ranks": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        },
+        "forward_ms": [239.22, 241.19, 244.12],
+        "median_ms": 241.19,
+        "peak_mib": null
+      },
+      {
+        "repo": "OFA-Sys/chinese-clip-vit-base-patch16",
+        "revision": "36e679e65c2a2fead755ae21162091293ad37834",
+        "weights_sha256": "7b7b583c210c867410bc6bdb8a55fe14eec62999e0a9ea31ff222dc501f9cfbe",
+        "config_sha256": "dfbb75f0a66621140058748d7f5ce0c1c9b8dee84474a87a9785ca15d65a9ff6",
+        "processor": "ChineseCLIPImageProcessor",
+        "tokenizer": "BertTokenizer",
+        "input_shape": [12, 3, 224, 224],
+        "dimension": 512,
+        "dtype": "torch.float32",
+        "normalization": "L2",
+        "queries": 24,
+        "zh": {
+          "top1": 12,
+          "top3": 12,
+          "ranks": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        },
+        "en": {
+          "top1": 12,
+          "top3": 12,
+          "ranks": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+        },
+        "forward_ms": [744.12, 743.48, 737.33],
+        "median_ms": 743.48,
+        "peak_mib": null
+      }
+    ]
+  }
+]
