@@ -9,3 +9,5 @@ M1-04 的 [test_browsing.py](test_browsing.py) 检查分页、原图校验、缓
 M1-05 的 [test_m1_benchmark.py](test_m1_benchmark.py) 在安装 PySide6 时使用 8 张独立图片和 8 个对照文件，验证压测脚本的进程重启、整库移动、重复导入、报告和临时目录清理。日常测试只检查正确性，不设置耗时阈值。完整 1,000 张验收单独运行 `python -X utf8 -m scripts.benchmark_m1`，见[复现说明](../../scripts/README.md)。
 
 M2-01 的 [test_folders.py](test_folders.py) 验证多级文件夹、同名冲突、循环、并发移动、批量归类回滚、整库移动和原图保护。[test_library_migration.py](test_library_migration.py) 覆盖第 1、2 版数据库备份升级到第 3 版和失败回滚。[test_desktop.py](test_desktop.py) 验证侧栏、对话框、筛选分页及切库。可运行 `python -X utf8 -m pytest -q -W error tests/integration/test_folders.py tests/integration/test_library_migration.py tests/integration/test_desktop.py`。
+
+M2-02 的 [test_metadata.py](test_metadata.py) 验证评分、标签、字段差异、并发和事务回滚。迁移测试覆盖第 1 至 3 版升级。桌面测试覆盖单选、批量、保存重试和放弃确认。

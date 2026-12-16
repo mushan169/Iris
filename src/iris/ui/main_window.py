@@ -20,11 +20,13 @@ from iris.domain.folders import Folder
 from iris.domain.library import Library
 from iris.services import (
     FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
+    MetadataPatch, MetadataSelection, MetadataService,
 )
 from iris.ui.asset_model import AssetModel
 from iris.ui.controls import EmptyState, Footer, Header
 from iris.ui.folders import FolderPanel
 from iris.ui.grid import AssetGrid
+from iris.ui.metadata import MetadataPanel
 from iris.ui.preview import Preview
 from iris.ui.style import STYLE, icon
 from iris.ui.tasks import Tasks
@@ -62,6 +64,7 @@ class MainWindow(QMainWindow):
         self.empty = EmptyState()
         self.grid = AssetGrid(self.model)
         self.folders = FolderPanel(self._selected_ids)
+        self.metadata = MetadataPanel()
         self.stack = QStackedWidget()
         self.loading = QLabel("正在读取素材…")
         self.loading.setTextFormat(Qt.TextFormat.PlainText)
@@ -78,6 +81,7 @@ class MainWindow(QMainWindow):
         body.setSpacing(0)
         body.addWidget(self.folders)
         body.addWidget(self.stack, 1)
+        body.addWidget(self.metadata)
         layout.addLayout(body, 1)
         layout.addWidget(self.footer)
         self.stack.setContentsMargins(14, 8, 14, 8)
@@ -92,6 +96,9 @@ class MainWindow(QMainWindow):
         self.header.reload.clicked.connect(self.refresh)
         self.folders.navigate.connect(self.reload)
         self.folders.edit.connect(self._edit_folders)
+        self.folders.edit_info.clicked.connect(self.edit_metadata)
+        self.metadata.save_requested.connect(self._save_metadata)
+        self.metadata.cancelled.connect(self._cancel_metadata)
         self.empty.primary.clicked.connect(self._primary)
         self.empty.secondary.clicked.connect(
             lambda: self.choose_folder() if self.model.library else self.choose_library(False)
@@ -107,6 +114,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+O"), self, activated=partial(self.choose_library, False))
         QShortcut(QKeySequence("Ctrl+N"), self, activated=partial(self.choose_library, True))
         QShortcut(QKeySequence("Ctrl+I"), self, activated=self.choose_files)
+        QShortcut(QKeySequence("Ctrl+E"), self, activated=self.edit_metadata)
         QShortcut(QKeySequence("F5"), self, activated=self.refresh)
 
     def _primary(self) -> None:
@@ -119,6 +127,39 @@ class MainWindow(QMainWindow):
 
     def _selected_ids(self) -> tuple[UUID, ...]:
         return tuple(self.model.asset(index.row()).id for index in self.grid.selectedIndexes())
+
+    def edit_metadata(self) -> None:
+        if self._busy or not self.model.library or not (ids := self._selected_ids()):
+            return
+        # Pin both the library and selection until the edit has finished.
+        self._set_busy(True)
+        self.grid.setEnabled(False)
+        self._notice("正在读取素材信息…")
+        name = self.grid.selectedIndexes()[0].data() if len(ids) == 1 else ""
+        self.tasks.start(("metadata-read", name), partial(MetadataService(self.model.library).read, ids))
+
+    def _save_metadata(self, patch: MetadataPatch) -> None:
+        if not self.metadata.data or not self.model.library or not self.metadata.isEnabled():
+            return
+        if patch == MetadataPatch():
+            self._end_metadata("素材信息未更改")
+            return
+        self.metadata.setEnabled(False)
+        self._notice("正在保存素材信息…")
+        service = MetadataService(self.model.library)
+        self.tasks.start("metadata-save", partial(service.update, self.metadata.data.asset_ids, patch))
+
+    def _cancel_metadata(self) -> None:
+        if self.metadata.isEnabled() and self.metadata.can_discard():
+            self._end_metadata("")
+
+    def _end_metadata(self, message: str) -> None:
+        self.metadata.hide()
+        self.metadata.data = None
+        self.grid.setEnabled(True)
+        self._set_busy(False)
+        self._notice(message)
+        self.grid.setFocus()
 
     def _edit_folders(self, work: Callable[[], object], message: str, reload: bool) -> None:
         if not self._busy:
@@ -192,7 +233,7 @@ class MainWindow(QMainWindow):
 
     def _count(self) -> None:
         selected = len(self.grid.selectionModel().selectedIndexes())
-        self.folders.has_selection = bool(selected)
+        self.folders.selection_count = selected
         self.folders.update_actions()
         text = f"共 {self.model.total} 张"
         self.footer.count.setText(text + (f"    已选 {selected} 张" if selected else ""))
@@ -253,6 +294,22 @@ class MainWindow(QMainWindow):
     @Slot(object, object, str)
     def _finished(self, key: str | tuple, result: object, error: str) -> None:
         if self._closing:
+            return
+        if isinstance(key, tuple) and key[0] == "metadata-read":
+            if isinstance(result, MetadataSelection):
+                self.metadata.populate(result, key[1])
+                self._notice("")
+            else:
+                self._end_metadata(error)
+            return
+        if key == "metadata-save":
+            if error:
+                self.metadata.setEnabled(True)
+                self.metadata.error.setText(error)
+                self.metadata.error.show()
+                self._notice("保存失败，已保留编辑内容")
+            else:
+                self._end_metadata(f"已保存 {result} 张素材的信息")
             return
         self._set_busy(False)
         if error:
@@ -331,6 +388,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._closing:
+            if self.metadata.data is not None:
+                if not self.metadata.isEnabled() or not self.metadata.can_discard():
+                    event.ignore()
+                    return
             self._closing = True
             self._busy = True
             self._stop.set()

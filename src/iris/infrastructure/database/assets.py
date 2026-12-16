@@ -10,8 +10,13 @@ from iris.domain.assets import (
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
 
-_OPERATIONS = """
-    SELECT a.*, o.id AS operation_id, o.staged_path, o.target_path, o.state, o.error,
+# Keep user notes out of grid, import journal and thumbnail reads.
+_COLUMNS = (
+    "a.id, a.sha256, a.relative_path, a.name, a.format, a.width, a.height, "
+    "a.byte_size, a.created_at, a.imported_at"
+)
+_OPERATIONS = f"""
+    SELECT {_COLUMNS}, o.id AS operation_id, o.staged_path, o.target_path, o.state, o.error,
            o.updated_at
     FROM file_operations AS o JOIN assets AS a ON a.id = o.asset_id
 """
@@ -73,14 +78,14 @@ class SQLiteAssetRepository(LibraryRepository):
         if sort is None or offset < 0 or not 1 <= limit <= 500:
             raise ValueError("无效的素材排序或分页参数。")
         with self._connect() as db:
-            source = "FROM assets WHERE imported_at IS NOT NULL"
+            source = "FROM assets AS a WHERE imported_at IS NOT NULL"
             params = ()
             if folder_id is not None:
                 source += " AND id IN (SELECT asset_id FROM asset_folders WHERE folder_id = ?)"
                 params = (str(folder_id),)
             total = db.execute(f"SELECT count(*) {source}", params).fetchone()[0]
             rows = db.execute(
-                f"SELECT * {source} ORDER BY {sort}, id LIMIT ? OFFSET ?",
+                f"SELECT {_COLUMNS} {source} ORDER BY {sort}, id LIMIT ? OFFSET ?",
                 (*params, limit, offset),
             )
             return AssetPage(tuple(_asset(row) for row in rows), total)
@@ -88,7 +93,9 @@ class SQLiteAssetRepository(LibraryRepository):
     def reserve(self, image: ImageInfo) -> ImportReservation:
         with self._connect(write=True) as db:
             # BEGIN IMMEDIATE serializes the decision and both inserts across writers.
-            row = db.execute("SELECT * FROM assets WHERE sha256 = ?", (image.sha256,)).fetchone()
+            row = db.execute(
+                f"SELECT {_COLUMNS} FROM assets AS a WHERE sha256 = ?", (image.sha256,)
+            ).fetchone()
             now = datetime.now(UTC)
             if row is None:
                 asset = Asset(uuid4(), image, now, None)
@@ -166,7 +173,7 @@ class SQLiteAssetRepository(LibraryRepository):
     def get_asset(self, asset_id: UUID) -> Asset | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT * FROM assets WHERE id = ? AND imported_at IS NOT NULL",
+                f"SELECT {_COLUMNS} FROM assets AS a WHERE id = ? AND imported_at IS NOT NULL",
                 (str(asset_id),),
             ).fetchone()
             return _asset(row) if row is not None else None
@@ -174,7 +181,7 @@ class SQLiteAssetRepository(LibraryRepository):
     def find_by_sha256(self, sha256: str) -> Asset | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT * FROM assets WHERE sha256 = ? AND imported_at IS NOT NULL",
+                f"SELECT {_COLUMNS} FROM assets AS a WHERE sha256 = ? AND imported_at IS NOT NULL",
                 (sha256,),
             ).fetchone()
             return _asset(row) if row is not None else None

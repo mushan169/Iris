@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -135,11 +135,40 @@ def _migrate_2_to_3(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 3")
 
 
+def _migrate_3_to_4(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        ALTER TABLE assets ADD COLUMN rating INTEGER NOT NULL DEFAULT 0
+        CHECK (typeof(rating) = 'integer' AND rating BETWEEN 0 AND 5)
+    """)
+    connection.execute("ALTER TABLE assets ADD COLUMN author TEXT NOT NULL DEFAULT ''")
+    connection.execute("ALTER TABLE assets ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+    connection.execute("ALTER TABLE assets ADD COLUMN source_url TEXT NOT NULL DEFAULT ''")
+    connection.execute("""
+        CREATE TABLE tags (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL CHECK (length(name) > 0),
+            name_key TEXT NOT NULL UNIQUE CHECK (length(name_key) > 0)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE asset_tags (
+            asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+            tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+            source TEXT NOT NULL DEFAULT 'manual',
+            PRIMARY KEY (asset_id, tag_id)
+        ) WITHOUT ROWID
+    """)
+    connection.execute("CREATE INDEX tag_assets ON asset_tags(tag_id, asset_id)")
+    connection.execute("PRAGMA user_version = 4")
+
+
 def _upgrade(connection: sqlite3.Connection, version: int) -> None:
     if version == 1:
         _migrate_1_to_2(connection)
     if version <= 2:
         _migrate_2_to_3(connection)
+    if version <= 3:
+        _migrate_3_to_4(connection)
 
 
 def initial_database(library_id: UUID) -> bytes:
@@ -155,7 +184,7 @@ def initial_database(library_id: UUID) -> bytes:
 
 def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: bool = False) -> int:
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version != SCHEMA_VERSION and not (allow_upgrade and version in (1, 2)):
+    if version != SCHEMA_VERSION and not (allow_upgrade and version in (1, 2, 3)):
         raise UnsupportedVersionError(f"不支持素材库数据库版本 {version}。")
     schema = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'trigger')")
     objects = set(schema)
@@ -171,6 +200,8 @@ def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: b
         raise LibraryError("素材库缺少文件夹表或归类关系表。")
     if version >= 3 and not {("trigger", "folder_insert"), ("trigger", "folder_move")} <= objects:
         raise LibraryError("素材库缺少文件夹循环检查。")
+    if version >= 4 and not {"tags", "asset_tags"} <= tables:
+        raise LibraryError("素材库缺少标签或标签关联表。")
     return version
 
 
@@ -192,6 +223,10 @@ def verify_database(path: Path, library_id: UUID) -> None:
             raise LibraryError("素材库数据库完整性检查失败。")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise LibraryError("素材库数据库外键检查失败。")
+        if version >= 4:
+            columns = {column[1] for column in db.execute("PRAGMA table_info(assets)")}
+            if not {"rating", "author", "note", "source_url"} <= columns:
+                raise LibraryError("素材库缺少素材信息字段。")
         if version >= 3 and db.execute("""
             WITH RECURSIVE tree(id) AS (
                 SELECT id FROM folders WHERE parent_id IS NULL

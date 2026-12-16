@@ -1,0 +1,94 @@
+"""Selection summaries and atomic metadata edits for published assets."""
+
+import sqlite3
+from collections import Counter
+from collections.abc import Iterator
+from itertools import batched
+from uuid import UUID, uuid4
+
+from iris.domain.library import LibraryError
+from iris.domain.metadata import MetadataPatch, MetadataSelection, TagUsage
+from iris.infrastructure.database.access import LibraryRepository
+
+
+def _batches(asset_ids: tuple[UUID, ...]) -> Iterator[tuple[str, tuple[str, ...]]]:
+    # Stay below SQLite's legacy parameter limit, even with extra field parameters.
+    for ids in batched(asset_ids, 500):
+        yield ",".join("?" for _ in ids), tuple(map(str, ids))
+
+
+def _check_count(found: int, expected: int) -> None:
+    if found != expected:
+        raise LibraryError("所选素材不存在或尚未完成导入，请刷新后重试。")
+
+
+def _tag_id(db: sqlite3.Connection, name: str, *, create: bool) -> str | None:
+    key = name.casefold()
+    if create:
+        db.execute(
+            "INSERT INTO tags(id, name, name_key) VALUES (?, ?, ?) "
+            "ON CONFLICT(name_key) DO NOTHING",
+            (str(uuid4()), name, key),
+        )
+    row = db.execute("SELECT id FROM tags WHERE name_key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+class SQLiteMetadataRepository(LibraryRepository):
+    def read(self, asset_ids: tuple[UUID, ...]) -> MetadataSelection:
+        with self._connect() as db:
+            common = {}
+            counts: Counter[str] = Counter()
+            for placeholders, ids in _batches(asset_ids):
+                rows = db.execute(
+                    "SELECT rating, author, source_url, note FROM assets "
+                    f"WHERE imported_at IS NOT NULL AND id IN ({placeholders})", ids,
+                )
+                found = 0
+                for row in rows:
+                    found += 1
+                    if not common:
+                        common = dict(row)
+                    else:
+                        for key, value in common.items():
+                            if value != row[key]:
+                                common[key] = None
+                _check_count(found, len(ids))
+                for tag_id, count in db.execute(
+                    "SELECT tag_id, count(*) FROM asset_tags "
+                    f"WHERE asset_id IN ({placeholders}) GROUP BY tag_id", ids,
+                ):
+                    counts[tag_id] += count
+            tags = tuple(
+                TagUsage(name, counts[key])
+                for key, name in db.execute("SELECT id, name FROM tags ORDER BY name_key")
+            )
+        return MetadataSelection(asset_ids=asset_ids, tag_usage=tags, **common)
+
+    def update(self, asset_ids: tuple[UUID, ...], patch: MetadataPatch) -> None:
+        fields = (patch.rating, patch.author, patch.source_url, patch.note)
+        with self._connect(write=True) as db:
+            additions = [_tag_id(db, name, create=True) for name in patch.add_tags]
+            removals = [_tag_id(db, name, create=False) for name in patch.remove_tags]
+            for placeholders, ids in _batches(asset_ids):
+                visible = f"imported_at IS NOT NULL AND id IN ({placeholders})"
+                found = db.execute(f"SELECT count(*) FROM assets WHERE {visible}", ids).fetchone()[0]
+                _check_count(found, len(ids))
+                if any(field is not None for field in fields):
+                    db.execute(
+                        "UPDATE assets SET rating = coalesce(?, rating), author = coalesce(?, author), "
+                        "source_url = coalesce(?, source_url), note = coalesce(?, note) "
+                        f"WHERE {visible}", (*fields, *ids),
+                    )
+                for tag_id in additions:
+                    db.execute(
+                        "INSERT INTO asset_tags(asset_id, tag_id) "
+                        f"SELECT id, ? FROM assets WHERE {visible} "
+                        "ON CONFLICT(asset_id, tag_id) DO NOTHING", (tag_id, *ids),
+                    )
+                for tag_id in removals:
+                    if tag_id is not None:
+                        db.execute(
+                            f"DELETE FROM asset_tags WHERE tag_id = ? AND asset_id IN ({placeholders})",
+                            (tag_id, *ids),
+                        )

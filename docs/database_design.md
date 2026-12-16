@@ -39,7 +39,7 @@ M1-02 至 M1-05 的新库按顺序执行 `0 → 1 → 2`。打开旧库时，先
 
 `prepare_import` 在写事务内查重。已有 `pending` 记录时返回 `in_progress`，已完成时返回 `duplicate`。新任务返回 `reserved` 并写入 `pending`。`complete_import` 在原图校验通过后同步写入 `imported_at` 和 `completed`。`fail_import` 将操作标为 `failed` 并记录短错误码，重试保留资产 ID 和失败日志，分配新操作 ID。相同的终态可重复确认，已失败的操作不能发布后续重试的结果。
 
-### M2-01 数据库版本 3（当前）
+### M2-01 数据库版本 3
 
 新库执行 `0 → 1 → 2 → 3`。旧库沿用上述检查和加锁流程，在升级事务中按原始版本保存一份 `backups/library-v1-<随机标识>.db` 或 `backups/library-v2-<随机标识>.db`。从第 1 版升级时连续执行两步迁移，任一步失败都回滚到第 1 版。升级不更改 `library.json`、原图路径、资产 UUID 或已有导入日志。重开已升级的库不会再创建备份。
 
@@ -53,14 +53,25 @@ M1-02 至 M1-05 的新库按顺序执行 `0 → 1 → 2`。打开旧库时，先
 - `ON DELETE RESTRICT` 保护有子文件夹的节点。只允许将已完成导入的素材加入文件夹。批量变更在一笔事务中进行，遇到无效素材时整批回滚。重复添加或移出未关联素材不会增加变更数。
 - 计数与分页都限定直接关联且 `imported_at IS NOT NULL` 的素材。文件夹操作只更新 SQLite，不创建同名磁盘目录，也不移动或删除原图。
 
+### M2-02 数据库版本 4（当前）
+
+新库依次执行 `0 → 1 → 2 → 3 → 4`。第 1 至 3 版旧库先备份原始数据库一次，再在同一事务中完成所有迁移。升级保留文件夹、导入记录与清单，旧素材默认没有标签，评分为 0，文本为空。
+
+| 表 | 字段与约束 |
+| --- | --- |
+| `assets` | 新增非空字段 `rating`、`author`、`source_url`、`note`。评分须为 0–5 整数，0 表示未评分。其余字段为文本，来源可填写网址或出处 |
+| `tags` | `id` 为 UUID 主键，`name` 为首次创建时的展示名。去除首尾空白并按 NFC 规范化，`name_key` 经 `casefold()` 生成，全库唯一 |
+| `asset_tags` | `asset_id` 和 `tag_id` 均为外键并组成联合主键。`source` 默认为 `manual`。`tag_assets(tag_id, asset_id)` 支持按标签反查 |
+
+移除标签只删除选中资产的关联行，标签仍可复用。若批次中包含未知或尚未导入的素材，标签创建、关联修改和字段修改一同回滚。用户元数据只保存在数据库内，不改写图片文件。
+
 ## 2. 后续核心表与字段
 
 | 表 | 主要字段及约束 | 版本 |
 | --- | --- | --- |
-| assets | 扩展 deleted_at、rating、note、author、source_url | 0.2 |
+| assets | 扩展 deleted_at | 0.2 |
 | tag_groups | id PK, name | 0.2 |
-| tags | id PK, name, group_id FK nullable, color | 0.2 |
-| asset_tags | asset_id FK, tag_id FK, source, composite PK | 0.2 |
+| tags | 后续可扩展 group_id、color | 待定 |
 | models | id PK, provider, checkpoint, revision, preprocessing_signature, dimension, dtype | 0.3 |
 | embeddings | asset_id FK, model_id FK, vector BLOB, status, updated_at, error, composite PK | 0.3 |
 | jobs | id PK, kind, state, payload_json, progress, attempt, error | 0.3 |

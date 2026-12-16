@@ -18,7 +18,9 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageB
 from iris.domain.assets import AssetPage
 from iris.services import (
     AssetService, FolderService, ImageService, ImportResult, ImportService, LibraryService, Raster,
+    MetadataPatch, MetadataSelection, MetadataService,
 )
+from iris.domain.library import LibraryError
 from iris.ui.folders import FolderPicker
 from iris.ui.main_window import MainWindow
 
@@ -386,6 +388,160 @@ def test_folder_filter_survives_paging_sort_refresh_and_library_switch(
     window.open_library(second.root)
     wait_for(lambda: model.library == second and window.stack.currentWidget() == window.empty)
     assert not tree.items and model.folder_id is None and window.folders.all_assets.isChecked()
+
+
+@pytest.fixture
+def metadata_window(window: MainWindow, tmp_path: Path) -> MainWindow:
+    library = LibraryService().create(tmp_path / "metadata")
+    for i in range(2):
+        source = tmp_path / f"光影{i}.png"
+        Image.new("RGB", (64, 48 + i), "orange").save(source)
+        ImportService(library).import_file(source)
+    window.open_library(library.root)
+    wait_for(lambda: window.model.total == 2)
+    window.grid.setCurrentIndex(window.model.index(0))
+    return window
+
+
+def test_edit_all_fields_with_keyboard_and_reopen(
+    metadata_window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = metadata_window
+    library = window.model.library
+    asset_id = window.model.asset(0).id
+    panel = window.metadata
+    workers = []
+    read = MetadataService.read
+    update = MetadataService.update
+
+    def record_read(service: MetadataService, ids: tuple) -> MetadataSelection:
+        workers.append(get_ident())
+        return read(service, ids)
+
+    def record_write(service: MetadataService, ids: tuple, patch: MetadataPatch) -> int:
+        workers.append(get_ident())
+        return update(service, ids, patch)
+
+    monkeypatch.setattr(MetadataService, "read", record_read)
+    monkeypatch.setattr(MetadataService, "update", record_write)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    QTest.keyClick(window.grid, Qt.Key.Key_E, ctrl)
+    wait_for(panel.isVisible)
+    assert panel.data.asset_ids == (asset_id,) and panel.rating.value == 0
+    assert not window.grid.isEnabled() and not window.header.isEnabled()
+    panel.rating.stars[4].click()
+    panel.tags.entry.setText("光影，Sky,sky")
+    QTest.keyClick(panel.tags.entry, Qt.Key.Key_Return)
+    assert panel.tags.tags.count() == 2
+    panel.author.input.setText("作者甲")
+    panel.source.input.setText("https://example.invalid/a?x=1&y=2")
+    panel.note.input.setPlainText("中文备注\n<原样显示>")
+    panel.tags.entry.setText("色彩")
+    QTest.keyClick(panel.tags.entry, Qt.Key.Key_S, ctrl)
+    wait_for(lambda: not window._busy)
+    assert len(workers) == 2 and get_ident() not in workers
+    assert window.grid.isEnabled() and len(window.grid.selectedIndexes()) == 1
+    window.open_library(library.root)
+    wait_for(lambda: not window._busy and window.model.rowCount() == 2)
+    window.grid.setCurrentIndex(window.model.index(0))
+    window.folders.edit_info.click()
+    wait_for(panel.isVisible)
+    assert panel.rating.value == 5 and set(panel.data.tags) == {"光影", "Sky", "色彩"}
+    assert panel.author.input.text() == "作者甲"
+    assert panel.source.input.text() == "https://example.invalid/a?x=1&y=2"
+    assert panel.note.input.toPlainText() == "中文备注\n<原样显示>"
+    assert panel.changes() == MetadataPatch()
+    QTest.keyClick(panel.tags.entry, Qt.Key.Key_Escape)
+    wait_for(lambda: not panel.isVisible())
+
+
+def test_batch_metadata_handles_mixed_fields_and_partial_tags(metadata_window: MainWindow) -> None:
+    window = metadata_window
+    window.resize(840, 520)
+    panel = window.metadata
+    service = MetadataService(window.model.library)
+    ids = [window.model.asset(i).id for i in range(2)]
+    service.update(ids[:1], MetadataPatch(
+        rating=4, author="甲", note="保留", source_url="来源甲", add_tags=("共用", "单独", "暖色")
+    ))
+    service.update(ids[1:], MetadataPatch(author="乙", source_url="来源乙", add_tags=("共用",)))
+    window.grid.selectAll()
+    window.folders.edit_info.click()
+    wait_for(panel.isVisible)
+    assert panel.data.rating is None and panel.changes() == MetadataPatch()
+    assert "不同" in panel.author.input.placeholderText()
+    assert panel.scroll.verticalScrollBar().maximum() > 0
+    panel.rating.clear.click()
+    panel.source.clear.click()
+    panel.author.clear.click()
+    panel.author.clear.click()
+    assert panel.changes() == MetadataPatch(rating=0, source_url="")
+    tags = panel.tags.tags
+    for key in ("共用", "暖色"):
+        pos = tags.visualItemRect(tags.by_key[key]).center()
+        QTest.mouseClick(tags.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        QApplication.processEvents()
+    assert panel.changes().remove_tags == ("共用",)
+    assert panel.changes().add_tags == ("暖色",)
+    panel.save.click()
+    wait_for(lambda: not window._busy)
+    a, b = (service.read([key]) for key in ids)
+    assert a.rating == b.rating == 0 and a.source_url == b.source_url == ""
+    assert (a.author, b.author, a.note, b.note) == ("甲", "乙", "保留", "")
+    assert set(a.tags) == {"单独", "暖色"} and b.tags == ("暖色",)
+
+
+def test_metadata_failed_save_keeps_draft_and_can_retry(
+    metadata_window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = metadata_window
+    panel = window.metadata
+    window.edit_metadata()
+    wait_for(panel.isVisible)
+    ids = panel.data.asset_ids
+    service = MetadataService(window.model.library)
+    panel.note.input.setPlainText("草稿")
+
+    def fail(*args: object) -> None:
+        raise LibraryError("模拟写入失败")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(MetadataService, "update", fail)
+        panel.save.click()
+        wait_for(panel.error.isVisible)
+    assert "模拟写入失败" in panel.error.text()
+    assert panel.note.input.toPlainText() == "草稿" and service.read(ids).note == ""
+    assert panel.save.isEnabled() and window._busy
+    panel.save.click()
+    wait_for(lambda: not window._busy)
+    assert service.read(ids).note == "草稿"
+
+
+def test_metadata_cancel_protects_unsaved_changes(metadata_window: MainWindow) -> None:
+    window = metadata_window
+    window.edit_metadata()
+    panel = window.metadata
+    wait_for(panel.isVisible)
+    panel.author.input.setText("草稿")
+    ids = panel.data.asset_ids
+
+    def respond() -> None:
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            if discard:
+                next(b for b in dialog.buttons() if b.text() == "放弃修改").click()
+            else:
+                dialog.defaultButton().click()
+
+    discard = False
+    QTimer.singleShot(0, respond)
+    window.close()
+    assert panel.isVisible() and panel.author.input.text() == "草稿"
+    discard = True
+    QTimer.singleShot(0, respond)
+    panel.cancel.click()
+    assert not window._busy and not panel.isVisible()
+    assert MetadataService(window.model.library).read(ids).author == ""
 
 
 def test_window_closes_during_background_work() -> None:

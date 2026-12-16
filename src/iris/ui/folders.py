@@ -120,7 +120,7 @@ class FolderPanel(QWidget):
     def __init__(self, selection: Callable[[], tuple[UUID, ...]]) -> None:
         super().__init__()
         self.selected_ids = selection
-        self.has_selection = False
+        self.selection_count = 0
         self.service: FolderService
         self.folders: tuple[Folder, ...] = ()
         self.setObjectName("sidebar")
@@ -165,6 +165,9 @@ class FolderPanel(QWidget):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context)
         layout.addWidget(self.tree, 1)
+        self.edit_info = button("编辑素材信息", "edit")
+        self.edit_info.setToolTip("编辑选中素材的信息 (Ctrl+E)")
+        layout.addWidget(self.edit_info)
         self.add = button("添加到文件夹…", "folder")
         self.remove = button("从当前文件夹移出", "minus", "flat")
         self.add.clicked.connect(self._add)
@@ -199,9 +202,11 @@ class FolderPanel(QWidget):
         active = self.folder_id is not None
         self.all_assets.setChecked(not active)
         self.more.setEnabled(active)
-        self.add.setEnabled(self.has_selection and bool(self.folders))
+        self.edit_info.setEnabled(self.selection_count > 0)
+        self.edit_info.setText("批量编辑信息" if self.selection_count > 1 else "编辑素材信息")
+        self.add.setEnabled(self.selection_count > 0 and bool(self.folders))
         self.remove.setVisible(active)
-        self.remove.setEnabled(self.has_selection)
+        self.remove.setEnabled(self.selection_count > 0)
 
     def show_all(self) -> None:
         with QSignalBlocker(self.tree):

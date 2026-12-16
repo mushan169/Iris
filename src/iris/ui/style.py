@@ -1,5 +1,7 @@
 """Shared colours and original vector artwork for the desktop browser."""
 
+from math import cos, pi, sin
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
@@ -11,6 +13,23 @@ QWidget { color: #f3f3f7; font-family: "Microsoft YaHei UI"; font-size: 13px; }
 QWidget#header { background: #202126; border-bottom: 1px solid #303138; }
 QWidget#footer { background: #202126; border-top: 1px solid #303138; }
 QWidget#sidebar { background: #1e1f25; border-right: 1px solid #303138; }
+QWidget#metadata { background: #1e1f25; border-left: 1px solid #303138; }
+QWidget#fields, QWidget#metadata QScrollArea { background: #1e1f25; border: none; }
+QLabel#editTitle { font-size: 17px; font-weight: 600; }
+QLabel#editError { color: #ffb6a8; }
+QWidget#metadata QLineEdit, QWidget#metadata QPlainTextEdit {
+    background: #17181d; border: 1px solid #40424c; border-radius: 6px; padding: 7px;
+    selection-background-color: #52447a; placeholder-text-color: #9596a5;
+}
+QWidget#metadata QLineEdit:focus, QWidget#metadata QPlainTextEdit:focus { border-color: #a793f5; }
+QPushButton#star, QPushButton#clearField {
+    background: transparent; border: 1px solid transparent; padding: 0 3px; min-height: 22px;
+    font-size: 12px; color: #b3afc8; border-radius: 4px;
+}
+QPushButton#star { min-height: 28px; }
+QPushButton#clearField:hover, QPushButton#star:hover { background: #393747; color: #ded4ff; }
+QPushButton#clearField:focus, QPushButton#star:focus { border-color: #a793f5; }
+QListWidget#tagList { background: transparent; }
 QPushButton#allAssets { text-align: left; padding-left: 12px; background: transparent; border-color: transparent; }
 QPushButton#allAssets:hover { background: #303139; }
 QPushButton#allAssets:checked { background: #38334d; color: #e0d8ff; }
@@ -36,7 +55,9 @@ QPushButton#primary { background: #b9a7ff; border-color: #b9a7ff; color: #201b33
 QPushButton#primary:hover { background: #c9bbff; }
 QPushButton#primary:pressed { background: #aa94ff; }
 QPushButton:focus, QPushButton#flat:focus { border-color: #9d8ce9; }
-QPushButton:disabled, QPushButton#flat:disabled { color: #81838e; background: #292a31; border-color: transparent; }
+QPushButton:disabled, QPushButton#flat:disabled, QPushButton#primary:disabled {
+    color: #81838e; background: #292a31; border-color: transparent;
+}
 QMenu { background: #292a32; border: 1px solid #40424b; padding: 5px; }
 QMenu::item { padding: 8px 25px; border-radius: 4px; }
 QMenu::item:selected { background: #48425e; }
@@ -83,6 +104,19 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
         elif name == "folder":
             _line(p, (2, 19), (2, 5), (9, 5), (11, 8), (21, 8), (21, 11))
             _line(p, (2, 19), (5, 11), (23, 11), (20, 19), (2, 19))
+        elif name in {"star", "starOutline"}:
+            if name == "star":
+                p.setBrush(QColor(color))
+            points = QPolygonF()
+            for i in range(10):
+                angle, radius = i * pi / 5, (10 if i % 2 == 0 else 4.9)
+                points.append(QPointF(12 + sin(angle) * radius, 12 - cos(angle) * radius))
+            p.drawPolygon(points)
+        elif name == "check":
+            _line(p, (4, 12), (10, 18), (20, 6))
+        elif name == "edit":
+            _line(p, (4, 15), (16, 3), (21, 8), (9, 20), (3, 21), (4, 15))
+            _line(p, (13, 6), (18, 11))
         elif name == "more":
             p.setBrush(QColor(color))
             for x in (4, 12, 20):
