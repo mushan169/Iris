@@ -150,22 +150,40 @@ def library_access(root: Path) -> Iterator[Library]:
 
 
 @contextmanager
-def import_access(library: Library, *, wait: bool = True) -> Iterator[None]:
-    """Keep recovery and file publication mutually exclusive across processes."""
+def _operation_access(library: Library, *, encoding: bool, wait: bool) -> Iterator[None]:
+    """Independent locks for original publication and model inference."""
     root = library.root
-    check_directory_path(root)
+    directory = root / "assets" if encoding else root
+    check_directory_path(directory)
     manifest = root / "library.json"
     check_file(manifest)
     # Leave the short database lock available. Windows locks a separate byte
     # beyond the manifest, while flock can lock the directory itself on POSIX.
-    fd = os.open(manifest if os.name == "nt" else root, os.O_RDONLY)
+    fd = os.open(manifest if os.name == "nt" else directory, os.O_RDONLY)
     try:
         if os.name == "nt":
-            os.lseek(fd, MAX_MANIFEST_BYTES + 1, os.SEEK_SET)
+            os.lseek(fd, MAX_MANIFEST_BYTES + (2 if encoding else 1), os.SEEK_SET)
         _lock_file(fd, wait=wait)
         yield
     finally:
         os.close(fd)
+
+
+@contextmanager
+def import_access(library: Library, *, wait: bool = True) -> Iterator[None]:
+    """Keep recovery and file publication mutually exclusive across processes."""
+    with _operation_access(library, encoding=False, wait=wait):
+        yield
+
+
+@contextmanager
+def encoding_access(library: Library) -> Iterator[None]:
+    """Never reclaim an active encoder's work on a concurrent open."""
+    try:
+        with _operation_access(library, encoding=True, wait=False):
+            yield
+    except OSError as exc:
+        raise LibraryError("无法取得素材库编码锁。") from exc
 
 
 def check_asset_file(path: Path) -> None:

@@ -92,5 +92,5 @@ class SQLiteTrashRepository(LibraryRepository):
             db.execute("DELETE FROM purge_operations WHERE asset_id = ?", key)
             if removed:
                 db.execute("DELETE FROM file_operations WHERE asset_id = ?", key)
-                # Foreign keys cascade only to this asset's tag and folder links.
+                # Also cascades to this asset's tag and folder links, jobs and vectors.
                 db.execute("DELETE FROM assets WHERE id = ?", key)

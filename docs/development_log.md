@@ -380,3 +380,32 @@ Windows 11，Conda `iris`，Python 3.12.16。`git pull --ff-only` 确认基线�
 **边界与下一步**
 
 几何图结果不代表绘画场景效果，未确定产品默认模型。模型卡缺少独立的权重许可字段，不随软件分发。未实现桌面语义搜索或索引。下一任务为 M3-02，定义模型接口、模型与预处理版本、向量持久化和任务状态。
+
+## 2026-12-17 · M3-02 · 模型接口、向量持久化与编码任务
+
+**变更**
+
+- 定义图像与图文编码器协议、加载和卸载流程。`LocalClipEncoder` 延迟导入可选运行库，使用 M3-01 的可信本地快照。两套候选均支持分开编码图像与文本。透明图按白底合成。模型标识覆盖权重、版本、预处理、维度、类型和归一化方式，详见[AI 设计](ai_design.md)。
+- 新增 `EmbeddingService` 和 SQLite 仓储。数据库第 6 版保存模型、任务、图像向量，完成状态和向量在同一事务提交。单张任务通过素材与模型组合去重。取消、重试和中断恢复都校验当前任务状态。回收站隐藏已有向量，永久删除级联清理。详见[数据库设计](database_design.md)。
+- 使用独立编码锁防止开库时误判活跃任务。耗时的推理不占用 SQLite 事务。基础环境不增加 AI 依赖。验证仅使用临时库、合成图和已授权的本地模型，无新增模型下载。
+
+**实测**
+
+Windows 11，Conda `iris` 和独立实验环境 `local_data/m3-01` 均为 Python 3.12.16。`git pull --ff-only` 确认本地基线 `f7ae2b6` 已包含远端更新。变更前 157 项通过、1 项跳过。
+
+| 命令或场景 | 实际结果 |
+| --- | --- |
+| `python -X utf8 -m pytest -q -W error --tb=short tests/unit/test_embedding_types.py tests/integration/test_embeddings.py tests/integration/test_library_migration.py` | 57 项通过，包含浮点格式和非法值、模型隔离、并发去重、旧任务拒绝、失败重试、数据库写入故障、回收站清理、第 1 至 5 版迁移与失败回滚 |
+| `python -X utf8 -m pytest -q -rs --tb=short -W error` | 205 项通过，1 项因已安装 PySide6 跳过。覆盖缺少 AI 运行库时建库、开库和读取空模型列表 |
+| 编码期间并发重开及子进程 `os._exit(73)` | 活跃任务保留运行状态，可同时编辑元数据。移入并立即恢复后拒绝旧结果。异常退出后重开只将运行中任务标为中断，新任务可显式重试，等待任务保持不变 |
+| 使用 `f7ae2b6` 源码在独立进程创建第 5 版临时库 | 28 张可见、4 张在回收站。升级后保留 1 份第 5 版备份，无自动建模或编码。恢复、整库移动并重开后，32 张原图摘要、作者、备注、标签、评分和文件夹计数一致。SQLite 完整性与外键检查通过 |
+| 独立环境设置 `$env:PYTHONPATH='src'` 后分别执行 `python -X utf8 -m experiments.clip_retrieval.verify_storage --device cpu` 和 `--device cuda` | 两种设备、两个模型均通过。每组以一张合成图和中英文两条文本对照联合推理，绝对与相对容差均为 `1e-5`。同一素材的两个 512 维小端 float32 向量各 2,048 字节，移动重开后逐字节一致。两种设备产生相同的模型标识 |
+| 两环境 `python -m pip check`、`python -X utf8 -m compileall -q src tests experiments scripts`、README 示例 | 依赖、编译和 4 段 Python 示例通过，本地文档链接已核对 |
+
+**问题与处理**
+
+首次运行 `verify_storage` 时，Transformers 4.57.6 的 Chinese-CLIP 文本接口使用了禁用的池化层，CPU 和 CUDA 均向投影层传入了空值。适配器改为投影最后一层 CLS 向量，按该模型的联合推理结果复核通过。首次同时收集两个同名的 `test_embeddings.py` 时 pytest 报导入冲突，单元测试文件更名为 `test_embedding_types.py` 后重跑通过。
+
+**边界与下一步**
+
+每个素材与模型组合最多启动三次。取消会阻止结果落库，单次推理可能先完成。旧版程序无法打开第 6 版数据库。本次未测试 POSIX 编码锁，未接入桌面语义检索，也未评价真实绘画检索质量。下一步 M3-03 实现增量编码、归一化点积、Top-K、过滤和以图搜图。

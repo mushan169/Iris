@@ -7,6 +7,7 @@ from uuid import uuid4
 from iris.domain.library import Library, LibraryError, LibraryStore
 from iris.domain.trash import PurgeRecovery
 from iris.infrastructure.storage.library import LocalLibraryStore
+from iris.services.embeddings import EmbeddingService
 from iris.services.imports import ImportResult, ImportService
 from iris.services.trash import TrashService
 
@@ -40,6 +41,7 @@ class LibraryService:
         """Verify the library and reconcile unfinished local file operations."""
         library = self._store.load(_root_path(root))
         if isinstance(self._store, LocalLibraryStore):
+            EmbeddingService(library).recover_interrupted()
             purges = TrashService(library).recover_pending()
             if on_purge_recovery and (purges.finished or purges.retained):
                 on_purge_recovery(purges)

@@ -69,18 +69,14 @@ M1-02 至 M1-05 的新库按顺序执行 `0 → 1 → 2`。打开旧库时，先
 
 | 表 | 主要字段及约束 | 版本 |
 | --- | --- | --- |
-| assets | 扩展 deleted_at | 0.2 |
 | tag_groups | id PK, name | 0.2 |
 | tags | 后续可扩展 group_id、color | 待定 |
-| models | id PK, provider, checkpoint, revision, preprocessing_signature, dimension, dtype | 0.3 |
-| embeddings | asset_id FK, model_id FK, vector BLOB, status, updated_at, error, composite PK | 0.3 |
-| jobs | id PK, kind, state, payload_json, progress, attempt, error | 0.3 |
 | colors | asset_id FK, rank, lab_l, lab_a, lab_b, hex, weight | 0.4 |
 | smart_folders | id PK, name, rule_json, rule_version | 0.5 |
 | boards | id PK, name, updated_at | 0.5 |
 | board_items | id PK, board_id FK, asset_id FK, x, y, scale, rotation, z_order | 0.5 |
 
-第一版向量采用 SQLite BLOB 按资产和模型保存（float32 little-endian，长度=4×维度），可读入 NumPy 内存矩阵；与早期 vectors.npy + asset_ids.npy 方案相比，便于原子更新和 ID 一致性。后期如需独立索引，使用可重建快照和版本号，而不是两个独立数组作为核心记录。该细化属于初始化建议，V0.3 前复核。
+M3-02 已采用 SQLite BLOB 按资产和模型保存向量，见第 8 节。未来的内存矩阵与磁盘索引快照可从这些数据重建。
 
 ## 3. 关系与约束
 
@@ -92,7 +88,9 @@ erDiagram
   ASSETS ||--o{ ASSET_TAGS : tagged
   TAGS ||--o{ ASSET_TAGS : labels
   TAG_GROUPS o|--o{ TAGS : groups
-  ASSETS ||--o{ EMBEDDINGS : encodes
+  ASSETS ||--o{ JOBS : schedules
+  MODELS ||--o{ JOBS : selects
+  JOBS ||--o| EMBEDDINGS : produces
   MODELS ||--o{ EMBEDDINGS : provides
   ASSETS ||--o{ BOARD_ITEMS : referenced
   BOARDS ||--o{ BOARD_ITEMS : contains
@@ -139,7 +137,7 @@ erDiagram
 
 全部字段搜索取各字段的并集，再与指定文件夹、完整标签、评分、格式和原始像素方向取交集。排序来自固定映射，同值用资产 UUID 排序。总数与单页读取共享查询条件和事务，翻页期间若其他进程更改素材，可刷新以重新读取。
 
-## 7. M2-04 回收站与永久删除（当前数据库版本 5）
+## 7. M2-04 回收站与永久删除（数据库版本 5）
 
 新库执行 `0 → 1 → 2 → 3 → 4 → 5`。首次打开第 1 至 4 版库时先备份原版数据库，一次事务内完成余下迁移，失败回滚。库格式版本仍为 1。
 
@@ -156,7 +154,29 @@ erDiagram
 2. 新事务核对指纹及删除时间，删除确认记录、对应导入日志及资产行。级联移除该资产的标签与文件夹关系，保留词表和文件夹。两档缓存只尝试清理标识匹配的 PNG，无法识别或清理时允许残留。
 3. 中断后开库时若原图仍在，撤销待办并保留软删除状态。仅在摘要目录完好且原图已不存在时补完数据库清理。缺失父目录、异常链接或不匹配的记录会阻止核对，保留记录供检查。没有待办的缺失原图不会自动清理。开库时不会再次删除原图。
 
-## 8. 后续规划
+## 8. M3-02 模型、任务与向量（当前数据库版本 6）
+
+`5 → 6` 创建三张空表、两个查询索引和一个回收站触发器。第 1 至 5 版库升级前按原始版本备份一次，再在同一事务中完成剩余迁移。新库直接执行完整迁移链。`library.json` 格式仍为 1。升级时不会加载模型，也不会为旧素材批量创建任务。
+
+| 表 | 约束与用途 |
+| --- | --- |
+| `models` | `id` 为 [ModelInfo](../src/iris/domain/embeddings.py) 全部字段按键排序、紧凑 JSON 序列化后的 SHA-256。记录 `provider`、`checkpoint`、`revision`、`weights_sha256`、`preprocessing_signature`、`dimension`、`supports_text`、`dtype` 和 `normalization`。模型内容读取时复算并核对标识 |
+| `jobs` | 当前仅有 `embedding` 类型。`id` 为任务 UUID，`asset_id`、`model_id` 分别引用素材与模型，组合唯一。保存 `state`、`attempt`、`error`、`updated_at`。只有失败状态允许且必须有错误码。`job_queue` 索引覆盖状态、模型和更新时间 |
+| `embeddings` | `asset_id` 与 `model_id` 构成联合主键并关联到同一任务。`model_id` 和 `dimension` 通过复合外键匹配登记维度。`vector` 为小端 float32 BLOB，长度须为维度的四倍。`updated_at` 与完成时间相同。`model_vectors` 索引支持按模型读取 |
+
+**任务状态**
+
+- 未索引表示没有该模型的任务行。入队时只接受已发布且未删除的素材。登记模型和新任务在同一事务完成。重复入队返回现有记录。
+- `queued → running → completed / failed`。排队或运行中可以转为 `cancelled`。每次开始运行，尝试次数加一。失败或取消后允许显式重排，分配新 UUID 并保留累计次数。每个组合最多运行三次。统计按可见素材左连接指定模型的任务，未导入和回收站条目均排除。
+- 事务内比对完整任务快照，拒绝迟到结果。完成和插入向量原子提交。若提交失败会回滚，再尝试标记 `storage_failed`。其他错误码为 `image_unavailable`、`encoding_failed`、`invalid_output` 和 `interrupted`。只保存错误码，不持久化模型异常、源路径或查询文本。
+- 正常开库取得独立编码锁后，将遗留的 `running` 标为 `failed / interrupted`。已有进程在编码时跳过该核对，排队和已完成任务保持原状。
+- 移入回收站触发 `cancel_trashed_jobs`，取消未完成的排队或运行任务。已完成向量隐藏，恢复后可复用。永久删除在原有清理事务中通过外键级联删除该资产的任务与向量，保留共享模型信息。
+
+**一致性与派生数据**
+
+按模型和资产检索时，只允许读取同一特征空间的已完成结果。读取时检查字节长度与单位范数，损坏结果报告错误。向量和任务属于可重建数据，普通浏览不解码向量。向量重建与自动增量调度尚未实现。
+
+## 9. 后续规划
 
 参考板中的已删除资产需明确占位或提示。近似重复检测不得自动删除。
 

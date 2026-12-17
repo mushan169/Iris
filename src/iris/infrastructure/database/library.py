@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -182,6 +182,64 @@ def _migrate_4_to_5(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 5")
 
 
+def _migrate_5_to_6(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE models (
+            id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 64),
+            provider TEXT NOT NULL,
+            checkpoint TEXT NOT NULL,
+            revision TEXT NOT NULL,
+            weights_sha256 TEXT NOT NULL CHECK (length(weights_sha256) = 64),
+            preprocessing_signature TEXT NOT NULL,
+            dimension INTEGER NOT NULL CHECK (typeof(dimension) = 'integer' AND dimension > 0),
+            supports_text INTEGER NOT NULL CHECK (supports_text IN (0, 1)),
+            dtype TEXT NOT NULL CHECK (dtype = 'float32'),
+            normalization TEXT NOT NULL CHECK (normalization = 'l2'),
+            UNIQUE (id, dimension)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE jobs (
+            id TEXT PRIMARY KEY NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'embedding' CHECK (kind = 'embedding'),
+            asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+            model_id TEXT NOT NULL REFERENCES models(id),
+            state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+            attempt INTEGER NOT NULL CHECK (typeof(attempt) = 'integer' AND attempt >= 0),
+            error TEXT CHECK (error IN (
+                'image_unavailable', 'encoding_failed', 'invalid_output', 'storage_failed', 'interrupted'
+            )),
+            updated_at TEXT NOT NULL,
+            UNIQUE (asset_id, model_id),
+            CHECK ((state = 'failed') = (error IS NOT NULL))
+        )
+    """)
+    connection.execute("CREATE INDEX job_queue ON jobs(state, model_id, updated_at)")
+    connection.execute("""
+        CREATE TABLE embeddings (
+            asset_id TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            dimension INTEGER NOT NULL,
+            vector BLOB NOT NULL CHECK (typeof(vector) = 'blob' AND length(vector) = 4 * dimension),
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (asset_id, model_id),
+            FOREIGN KEY (asset_id, model_id) REFERENCES jobs(asset_id, model_id) ON DELETE CASCADE,
+            FOREIGN KEY (model_id, dimension) REFERENCES models(id, dimension)
+        ) WITHOUT ROWID
+    """)
+    connection.execute("CREATE INDEX model_vectors ON embeddings(model_id, asset_id)")
+    # Invalidate work in the same transaction as soft deletion, even on immediate restore.
+    connection.execute("""
+        CREATE TRIGGER cancel_trashed_jobs AFTER UPDATE OF deleted_at ON assets
+        WHEN NEW.deleted_at IS NOT NULL
+        BEGIN
+            UPDATE jobs SET state = 'cancelled', updated_at = NEW.deleted_at
+            WHERE asset_id = NEW.id AND state IN ('queued', 'running');
+        END
+    """)
+    connection.execute("PRAGMA user_version = 6")
+
+
 def _upgrade(connection: sqlite3.Connection, version: int) -> None:
     if version == 1:
         _migrate_1_to_2(connection)
@@ -191,6 +249,8 @@ def _upgrade(connection: sqlite3.Connection, version: int) -> None:
         _migrate_3_to_4(connection)
     if version <= 4:
         _migrate_4_to_5(connection)
+    if version <= 5:
+        _migrate_5_to_6(connection)
 
 
 def initial_database(library_id: UUID) -> bytes:
@@ -206,7 +266,7 @@ def initial_database(library_id: UUID) -> bytes:
 
 def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: bool = False) -> int:
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version != SCHEMA_VERSION and not (allow_upgrade and version in (1, 2, 3, 4)):
+    if version != SCHEMA_VERSION and not (allow_upgrade and 1 <= version < SCHEMA_VERSION):
         raise UnsupportedVersionError(f"不支持素材库数据库版本 {version}。")
     schema = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'trigger')")
     objects = set(schema)
@@ -226,6 +286,10 @@ def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: b
         raise LibraryError("素材库缺少标签或标签关联表。")
     if version >= 5 and "purge_operations" not in tables:
         raise LibraryError("素材库缺少永久删除操作记录表。")
+    if version >= 6 and not {"models", "jobs", "embeddings"} <= tables:
+        raise LibraryError("素材库缺少模型、任务或向量表。")
+    if version >= 6 and ("trigger", "cancel_trashed_jobs") not in objects:
+        raise LibraryError("素材库缺少回收站任务保护。")
     return version
 
 
@@ -253,6 +317,13 @@ def verify_database(path: Path, library_id: UUID) -> None:
                 raise LibraryError("素材库缺少素材信息字段。")
             if version >= 5 and "deleted_at" not in columns:
                 raise LibraryError("素材库缺少回收站字段。")
+        if version >= 6:
+            db.execute("""
+                SELECT id, provider, checkpoint, revision, weights_sha256, preprocessing_signature,
+                       dimension, supports_text, dtype, normalization FROM models LIMIT 0
+            """)
+            db.execute("SELECT id, kind, asset_id, model_id, state, attempt, error, updated_at FROM jobs LIMIT 0")
+            db.execute("SELECT asset_id, model_id, dimension, vector, updated_at FROM embeddings LIMIT 0")
         if version >= 3 and db.execute("""
             WITH RECURSIVE tree(id) AS (
                 SELECT id FROM folders WHERE parent_id IS NULL

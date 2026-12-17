@@ -39,3 +39,16 @@ $cn = "36e679e65c2a2fead755ae21162091293ad37834"
 ```
 
 [快照清单](checkpoints.py)包含完整版本号、权重 SHA-256 和配置摘要。配置摘要按文件名升序拼接 UTF-8 文件名、一个零字节和文件 SHA-256 原始 32 字节，再对整体计算 SHA-256。运行前检查两组文件，缺失或不匹配即停止。推理使用离线模式、指定的模型类和 `weights_only=True`。请勿载入来源不明的二进制权重。环境、权重和下载缓存均留在 Git 忽略目录内。
+
+## M3-02 验证编码器和向量存储
+
+[验证脚本](verify_storage.py)需要同一环境中的本地快照和项目源码。在仓库根目录的新 PowerShell 会话中执行以下命令。只使用临时库和一张合成图，无需另外下载模型。
+
+```powershell
+$env:PYTHONPATH = "src"
+$python = ".\local_data\m3-01\Scripts\python.exe"
+& $python -X utf8 -m experiments.clip_retrieval.verify_storage --device cpu
+& $python -X utf8 -m experiments.clip_retrieval.verify_storage --device cuda
+```
+
+每次按顺序加载两个模型，将中文和英文独立编码结果、单张图片编码结果与 M3-01 的联合推理输出做数值对照。接着移动临时库并重新打开，核对两条记录的模型标识、维度和向量字节。这里只核验编码与持久化，检索效果请参考单独的 M3-01 对比实验。

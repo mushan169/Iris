@@ -15,3 +15,5 @@ M2-02 的 [test_metadata.py](test_metadata.py) 验证评分、标签、字段差
 M2-03 的 [test_search.py](test_search.py) 验证关键词范围、大小写、中文子串、特殊字符、过滤、标签去重与稳定分页。桌面测试还覆盖切库、筛选中编辑、取消条件与过期查询。
 
 M2-04 的 [test_trash.py](test_trash.py) 验证软删除、批量恢复、原图校验、关联清理、批次中断和独立进程在删除文件前后退出时的恢复。迁移测试覆盖第 1 至 4 版升级到第 5 版。安全测试覆盖重定向目录。桌面测试覆盖回收站选区、确认与取消。
+
+M3-02 的 [test_embeddings.py](test_embeddings.py) 使用测试编码器和临时库验证模型版本隔离、单次任务、可见性、并发、进程中断、写入回滚和回收站清理。[单元测试](../unit/test_embedding_types.py) 验证模型标识、浮点格式、生命周期和无 AI 运行时的导入。可执行 `python -X utf8 -m pytest -q -W error --tb=short tests/unit/test_embedding_types.py tests/integration/test_embeddings.py tests/integration/test_library_migration.py`。另在独立环境运行[双模型实测](../../experiments/clip_retrieval/README.md)。

@@ -4,7 +4,7 @@
 
 **M2-04 已支持回收站、批量恢复和确认后永久删除。** 桌面端支持建库、批量导入、查重、多重归类、批量编辑、关键词搜索、组合筛选、缩略图网格和原图预览。
 
-**M3-01 已完成离线模型实验。** CLIP 和 Chinese-CLIP 已分别在本机 CPU 和 GPU 上验证。可查看[对比结果](docs/benchmarks/m3-01.md)和[复现命令](experiments/clip_retrieval/README.md)。桌面版继续使用关键词检索，日常管理无需安装 PyTorch 或下载模型。
+**M3-02 已支持按模型版本保存向量和跟踪单张素材的编码任务。** CLIP 和 Chinese-CLIP 已分别在本机 CPU 和 GPU 上验证。可查看[双语实验结果](docs/benchmarks/m3-01.md)和[离线验证命令](experiments/clip_retrieval/README.md)。桌面版继续使用关键词检索，日常管理无需安装 PyTorch 或下载模型。
 
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
@@ -58,7 +58,7 @@ python -m iris
 
 若终端未启用 Conda 激活功能，可直接运行 `conda run -n iris python -m pytest -q` 或 `conda run -n iris python -m iris`。IDE 请选择 Conda 环境 `iris` 的解释器，避免继续使用旧的 `.venv`。
 
-PyTorch、CUDA 和 FAISS 的选型与验证安排在 V0.3。
+可选的模型验证使用独立环境。普通建库、导入和浏览不触发编码。
 
 ## 桌面端快速上手
 
@@ -107,7 +107,20 @@ with TemporaryDirectory() as folder:
 
 无效路径、非空建库目标和损坏的库会触发 `iris.domain.library.LibraryError`。不支持的版本会触发其子类 `UnsupportedVersionError`。具体格式与检查规则见[数据库设计](docs/database_design.md)。
 
-首次打开第 1 至 4 版数据库时，Iris 会将原数据库备份到库内 `backups/`，再升级到第 5 版。库 UUID 和 `library.json` 格式版本不变。旧版程序无法打开升级后的数据库。库内备份仅含 SQLite 数据，完整备份还需保留清单和原图。
+首次打开第 1 至 5 版数据库时，Iris 会将原数据库备份到库内 `backups/`，再升级到第 6 版。库 UUID 和 `library.json` 格式版本不变。旧版程序无法打开升级后的数据库。库内备份仅含 SQLite 数据，完整备份还需保留清单和原图。
+
+### 向量与单张编码任务
+
+`EmbeddingService(library)` 提供按模型隔离的任务与图像向量。`list_models()` 返回库内登记的模型信息，`progress(model)` 统计可见素材的各项状态。`job(asset_id, model)` 和 `get(asset_id, model)` 分别读取当前任务和已完成的图像向量。没有记录或素材不可见时返回 `None`。这些查询都不加载权重。
+
+使用 `iris.ai.loaded_encoder` 管理编码器生命周期。取得 `encoder.model_info()` 后，`enqueue(asset_id, model)` 显式登记单张素材，重复调用返回已有任务。只将排队中的任务传给 `run(job, encoder)`。调用为同步操作，应在工作线程执行。`cancel(job)` 使未完成的结果失效。`retry(job)` 让失败或取消的任务重新排队，每个素材与模型组合至多启动三次。重开库会把中断的运行中任务标为失败，保留已排队任务。详见[接口与边界](docs/ai_design.md)。
+
+已准备 M3-01 本地快照和独立环境时，可从项目根目录执行以下命令。脚本只处理临时生成的测试图，分别验证两套权重和移动重开后的向量。可将 `cpu` 换为 `cuda`。
+
+```powershell
+$env:PYTHONPATH = "src"
+.\local_data\m3-01\Scripts\python.exe -X utf8 -m experiments.clip_retrieval.verify_storage --device cpu
+```
 
 ### 回收站
 
@@ -227,4 +240,4 @@ with TemporaryDirectory() as folder:
 
 在项目根目录运行 `python -X utf8 -m scripts.benchmark_m1` 可复现 M1 完整验收。脚本只处理临时生成的数据。小样本与结果说明见[开发辅助脚本](scripts/README.md)。
 
-下一任务 M3-02 将定义模型接口、特征空间版本、向量持久化和任务状态。详见[迭代路线](docs/roadmap.md)。
+下一任务 M3-03 将实现增量编码、归一化点积、Top-K、过滤和以图搜图。详见[迭代路线](docs/roadmap.md)。
