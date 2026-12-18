@@ -1,6 +1,5 @@
 """Decode verified originals, retaining only replaceable PNGs on disk."""
 
-import hashlib
 import os
 import struct
 from contextlib import suppress
@@ -10,10 +9,11 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import Image, PngImagePlugin
 
 from iris.domain.assets import ImageInfo
 from iris.domain.library import Library, LibraryError
+from iris.infrastructure.storage.images import decode_verified
 from iris.infrastructure.storage.library import (
     check_asset_file,
     check_directory_path,
@@ -34,22 +34,6 @@ class Raster:
     width: int
     height: int
     rgba: bytes
-
-
-def _decode(path: Path, info: ImageInfo, edge: int | None) -> Image.Image:
-    with path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != info.sha256:
-            raise LibraryError("原图内容已更改，请检查素材库。")
-        stream.seek(0)
-        with Image.open(stream, formats=(info.format,)) as image:
-            if Image.MAX_IMAGE_PIXELS and image.width * image.height > Image.MAX_IMAGE_PIXELS:
-                raise LibraryError("图片像素数超过安全解码上限。")
-            if image.size != (info.width, info.height):
-                raise LibraryError("原图尺寸与记录不一致。")
-            if edge:
-                image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-            ImageOps.exif_transpose(image, in_place=True)
-            return image.convert("RGBA")
 
 
 def _cached(path: Path, digest: str, edge: int) -> Image.Image | None:
@@ -134,13 +118,13 @@ def render(library: Library, info: ImageInfo, size: ThumbnailSize | None) -> Ras
         if original.stat().st_size != info.byte_size:
             raise LibraryError("原图大小与记录不一致。")
         if size is None:
-            image = _decode(original, info, None)
+            image = decode_verified(original, info)
         else:
             path = library.root / "thumbnails" / size / info.sha256[:2] / f"{info.sha256}.png"
             check_directory_path(path.parent)
             image = _cached(path, info.sha256, _EDGES[size])
             if image is None:
-                image = _decode(original, info, _EDGES[size])
+                image = decode_verified(original, info, _EDGES[size])
                 image.info.clear()
                 _store(library, path, info, image)
         return Raster(image.width, image.height, image.tobytes())

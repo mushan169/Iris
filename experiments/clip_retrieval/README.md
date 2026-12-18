@@ -52,3 +52,16 @@ $python = ".\local_data\m3-01\Scripts\python.exe"
 ```
 
 每次按顺序加载两个模型，将中文和英文独立编码结果、单张图片编码结果与 M3-01 的联合推理输出做数值对照。接着移动临时库并重新打开，核对两条记录的模型标识、维度和向量字节。这里只核验编码与持久化，检索效果请参考单独的 M3-01 对比实验。
+
+## M3-03 验证增量编码和相似度检索
+
+使用同一环境和已授权的快照，在仓库根目录运行[检索验证脚本](verify_search.py)。
+
+```powershell
+$env:PYTHONPATH = "src"
+$python = ".\local_data\m3-01\Scripts\python.exe"
+& $python -X utf8 -m experiments.clip_retrieval.verify_search --device cpu
+& $python -X utf8 -m experiments.clip_retrieval.verify_search --device cuda
+```
+
+每次在临时库导入 12 张几何图。每个模型先编码 5 张、再补齐余下 7 张，并检查第三次调用没有重复工作。对 24 条中英文查询和 12 条库内图片查询逐项复算点积与完整排序，检查每张外部原图都能找到库内副本。最后验证按标签过滤后的第一名、整库移动和卸载模型后复用向量。控制台打印两种语言的首位命中数。几何图只用于检查检索流程，真实绘画质量另行评估。

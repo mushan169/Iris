@@ -409,3 +409,32 @@ Windows 11，Conda `iris` 和独立实验环境 `local_data/m3-01` 均为 Python
 **边界与下一步**
 
 每个素材与模型组合最多启动三次。取消会阻止结果落库，单次推理可能先完成。旧版程序无法打开第 6 版数据库。本次未测试 POSIX 编码锁，未接入桌面语义检索，也未评价真实绘画检索质量。下一步 M3-03 实现增量编码、归一化点积、Top-K、过滤和以图搜图。
+
+## 2026-12-18 · M3-03 · 增量编码与相似度检索
+
+**变更**
+
+- `EmbeddingService.index_pending` 逐项处理当前模型的已排队及未索引素材，支持限量和中途停下。原图损坏时记录失败并继续，模型或存储故障会停止本轮。显式重试沿用 M3-02 的任务规则。
+- `SearchService` 支持文本、库内素材和库外图片查询。复用关键词、文件夹、标签、评分、方向与格式条件。先过滤再计算 Top-K，分数相同按 UUID 升序。库内参考图默认排除自身，外部参考图可按文件摘要排除。外部图片仅经本地校验、方向校正与推理。详见[检索设计](ai_design.md)。
+- 延迟导入可选的 NumPy，以 `math.sumprod` 支持缺少 NumPy 时的库内检索。核对现有独立环境中 NumPy 2.5.0 安装包的许可元数据和文件，记录在[架构文档](architecture.md)。未安装新包或下载权重。沿用第 6 版数据库，无迁移。
+
+**实测**
+
+Windows 11，Conda `iris` 和独立环境 `local_data/m3-01` 均为 Python 3.12.16。`git pull --ff-only` 确认本地基线 `7253485` 已包含远端更新。开发前 205 项通过、1 项跳过。全程使用临时库和合成数据。
+
+| 命令或场景 | 结果 |
+| --- | --- |
+| `python -X utf8 -m pytest -q -rs --tb=short -W error tests/unit/test_ranking.py tests/integration/test_semantic_search.py tests/integration/test_embeddings.py tests/integration/test_search.py tests/integration/test_browsing.py::test_cache_preserves_alpha_and_does_not_decode_on_hit` | 40 项通过。含中途停止与再运行、模型隔离、推理中取消重试及参考图移入回收站、同分边界、组合筛选、损坏向量、外部 EXIF 和查询前后文件及数据库字节对照 |
+| `python -X utf8 -m pytest -q -rs --tb=short -W error` | 修正后 225 项通过，1 项因已安装 PySide6 跳过，含原有桌面与 NTFS 链接测试 |
+| 独立环境设置 `$env:PYTHONPATH='src'` 后分别运行 `python -X utf8 -m experiments.clip_retrieval.verify_search --device cpu` 和 `--device cuda` | 两套模型在两种设备均通过。每个模型分 5 张、7 张、0 张编码。24 条双语查询和 12 条库内图片查询逐项核对点积与顺序，12 张库外图均在首位找到副本。按标签取第一名和移动重开后复用向量通过。详见[验证脚本](../experiments/clip_retrieval/verify_search.py) |
+| 12 张几何图的首位命中 | 两种设备结果一致。CLIP 中文 1/12、英文 12/12，Chinese-CLIP 中文与英文均为 12/12。只验证小样本检索流程 |
+| 内存排序对照 | 以 `Random(303)` 依次生成一条查询和 10,000 条 512 维随机向量并归一化。与逐条 `math.sumprod` 全排序的前 100 名一致。NumPy 和标准库的最大分数绝对误差分别为 `8.33e-17` 和 0。未涉及万张原图入库或端到端测速 |
+| 两个环境执行 `python -m pip check` 和 `python -X utf8 -m compileall -q src tests experiments scripts`，基础环境执行 README 示例 | 依赖和编译通过，4 段 Python 示例正常运行，本地文档链接已核对 |
+
+**问题与处理**
+
+首次全量回归 224 项通过、1 项失败、1 项跳过。运行 `python -m pytest -q tests/integration/test_browsing.py::test_cache_preserves_alpha_and_does_not_decode_on_hit` 覆盖该场景。原测试仍拦截已迁出的 `cache._decode`，改为拦截缩略图实际调用的 `decode_verified`，保留缓存命中时禁止重新解码的断言。专项及完整复测通过。
+
+**边界与下一步**
+
+编码由调用方主动发起，单次处理一张。查询会读入筛选后的全部候选向量，内存随候选数量增长。未接入桌面 AI 搜索，尚未评价实际绘画素材或确定默认模型。下一步 M3-04 接入桌面检索、取消与重试，处理模型缺失和显存不足。

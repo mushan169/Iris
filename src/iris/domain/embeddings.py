@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
 
+from iris.domain.assets import AssetQuery
 from iris.domain.library import LibraryError
 
 Modality = Literal["image", "text"]
@@ -108,6 +109,12 @@ class EmbeddingProgress:
     cancelled: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class SearchHit:
+    asset_id: UUID
+    score: float
+
+
 class EmbeddingRepository(Protocol):
     def list_models(self) -> tuple[ModelInfo, ...]: ...
 
@@ -116,6 +123,13 @@ class EmbeddingRepository(Protocol):
     def job(self, asset_id: UUID, model: ModelInfo) -> EmbeddingJob | None: ...
 
     def progress(self, model: ModelInfo) -> EmbeddingProgress: ...
+
+    def pending_ids(self, model: ModelInfo, limit: int | None) -> tuple[UUID, ...]: ...
+
+    def candidates(
+        self, model: ModelInfo, query: AssetQuery, folder_id: UUID | None, *,
+        reference_id: UUID | None, exclude_id: UUID | None, exclude_sha256: str | None,
+    ) -> tuple[tuple[UUID, Embedding], ...]: ...
 
     def get(self, asset_id: UUID, model: ModelInfo) -> Embedding | None: ...
 

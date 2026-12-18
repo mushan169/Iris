@@ -5,11 +5,13 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from iris.domain.assets import AssetQuery, AssetUnavailableError
 from iris.domain.embeddings import (
     MAX_ATTEMPTS, Embedding, EmbeddingJob, EmbeddingProgress, JobError, JobState, ModelInfo,
 )
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
+from iris.infrastructure.database.search import asset_filter, fold_text
 
 
 def _model(row: sqlite3.Row) -> ModelInfo:
@@ -67,7 +69,7 @@ class SQLiteEmbeddingRepository(LibraryRepository):
             """, (str(uuid4()), model.id, datetime.now(UTC).isoformat(), str(asset_id)))
             job = _job(db, asset_id, model.id)
             if job is None:
-                raise LibraryError("只能为已导入且未删除的素材建立任务。")
+                raise AssetUnavailableError("只能为已导入且未删除的素材建立任务。")
             return job
 
     def job(self, asset_id: UUID, model: ModelInfo) -> EmbeddingJob | None:
@@ -82,6 +84,47 @@ class SQLiteEmbeddingRepository(LibraryRepository):
                 WHERE a.imported_at IS NOT NULL AND a.deleted_at IS NULL GROUP BY j.state
             """, (model.id,))
             return EmbeddingProgress(**{row["state"]: row["total"] for row in rows})
+
+    def pending_ids(self, model: ModelInfo, limit: int | None) -> tuple[UUID, ...]:
+        # Take one snapshot of IDs. Paging by offset would skip work as jobs finish.
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT a.id FROM assets a
+                LEFT JOIN jobs j ON j.asset_id = a.id AND j.model_id = ?
+                WHERE a.imported_at IS NOT NULL AND a.deleted_at IS NULL
+                  AND (j.id IS NULL OR j.state = 'queued')
+                ORDER BY j.id IS NULL, j.updated_at, a.imported_at, a.id LIMIT ?
+            """, (model.id, -1 if limit is None else limit))
+            return tuple(UUID(row["id"]) for row in rows)
+
+    def candidates(
+        self, model: ModelInfo, query: AssetQuery, folder_id: UUID | None, *,
+        reference_id: UUID | None, exclude_id: UUID | None, exclude_sha256: str | None,
+    ) -> tuple[tuple[UUID, Embedding], ...]:
+        predicate, params = asset_filter(query, folder_id)
+        if exclude_id is not None:
+            predicate += " AND a.id != ?"
+            params.append(str(exclude_id))
+        if exclude_sha256 is not None:
+            predicate += " AND a.sha256 != ?"
+            params.append(exclude_sha256)
+        with self._connect() as db:
+            # The reference need not match the filters, but must still be visible.
+            if reference_id is not None and db.execute("""
+                SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL
+            """, (str(reference_id),)).fetchone() is None:
+                raise AssetUnavailableError("参考素材不可用。")
+            if query.text.strip():
+                db.create_function("iris_fold", 1, fold_text, deterministic=True)
+            rows = db.execute(f"""
+                SELECT a.id, e.vector FROM jobs j JOIN assets a ON a.id = j.asset_id
+                LEFT JOIN embeddings e ON e.asset_id = j.asset_id AND e.model_id = j.model_id
+                WHERE j.model_id = ? AND j.state = 'completed' AND {predicate}
+            """, (model.id, *params)).fetchall()
+            if rows:
+                _check_model(db, model.id)
+        # Release the library lock before checking vector norms and scoring.
+        return tuple((UUID(row["id"]), Embedding(model, "image", row["vector"])) for row in rows)
 
     def get(self, asset_id: UUID, model: ModelInfo) -> Embedding | None:
         with self._connect() as db:

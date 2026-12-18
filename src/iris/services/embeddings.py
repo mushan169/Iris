@@ -1,11 +1,13 @@
-"""Explicit single-image work. No scanning, model downloads, ranking or Qt."""
+"""Single-image tasks and explicit, resumable incremental encoding."""
 
+from collections.abc import Iterator
 from contextlib import suppress
 from uuid import UUID
 
 from PIL import Image
 
 from iris.ai import ImageEncoder
+from iris.domain.assets import AssetUnavailableError
 from iris.domain.embeddings import (
     Embedding, EmbeddingJob, EmbeddingProgress, EmbeddingRepository, JobError, ModelInfo,
 )
@@ -43,6 +45,36 @@ class EmbeddingService:
 
     def cancel(self, job: EmbeddingJob) -> EmbeddingJob:
         return self._repository.transition(job, "cancelled")
+
+    def index_pending(
+        self, encoder: ImageEncoder, *, limit: int | None = None,
+    ) -> Iterator[EmbeddingJob]:
+        """Process a snapshot on the calling worker, holding no locks between results."""
+        if limit is not None and (type(limit) is not int or not 1 <= limit < 2**63):
+            raise ValueError("编码数量必须是正整数。")
+        model = encoder.model_info()
+        for asset_id in self._repository.pending_ids(model, limit):
+            if encoder.model_info() != model:
+                raise LibraryError("编码期间模型已切换。")
+            try:
+                job = self.enqueue(asset_id, model)
+            except AssetUnavailableError:
+                # A pending asset may have moved to trash since the snapshot.
+                continue
+            if job.state != "queued":
+                continue
+            try:
+                result = self.run(job, encoder)
+            except LibraryError:
+                current = self.job(asset_id, model)
+                if current is None or current.id != job.id or current.state == "cancelled":
+                    continue
+                # A bad original is local to this item. Stop on model/storage
+                # failures instead of spending one attempt on every other asset.
+                if current.error != "image_unavailable":
+                    raise
+                result = current
+            yield result
 
     def run(self, job: EmbeddingJob, encoder: ImageEncoder) -> EmbeddingJob:
         """Use an already loaded encoder on the calling worker thread."""

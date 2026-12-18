@@ -70,7 +70,7 @@ def test_cache_preserves_alpha_and_does_not_decode_on_hit(
     original = service.preview(asset.id)
     assert (original.width, original.height) == (800, 400)
     assert original.rgba[:4] == bytes([20, 60, 250, 90])
-    monkeypatch.setattr(cache, "_decode", lambda *args: pytest.fail("unexpected decode"))
+    monkeypatch.setattr(cache, "decode_verified", lambda *args: pytest.fail("unexpected decode"))
     assert service.thumbnail(asset.id) == small
     assert service.thumbnail(asset.id, "medium") == medium
     with pytest.raises(ValueError):

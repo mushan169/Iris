@@ -20,6 +20,10 @@ class TrashedAssetError(LibraryError):
     """A matching original is reserved by the trash until restored or purged."""
 
 
+class AssetUnavailableError(LibraryError):
+    """The requested asset is not visible in the current library."""
+
+
 @dataclass(frozen=True, slots=True)
 class ImageInfo:
     name: str

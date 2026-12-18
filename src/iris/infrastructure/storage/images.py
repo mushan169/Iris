@@ -6,11 +6,32 @@ import struct
 from pathlib import Path
 from typing import BinaryIO
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from iris.domain.assets import SUPPORTED_FORMATS, ImageInfo, InvalidImageError
 
 PNG_IEND_CRC = b"\xae\x42\x60\x82"
+
+
+def decode_verified(path: Path, info: ImageInfo, edge: int | None = None) -> Image.Image:
+    """Decode a previously inspected original or reference with identical orientation."""
+    try:
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != info.sha256:
+                raise InvalidImageError("原图内容已更改，请检查图片。")
+            stream.seek(0)
+            with Image.open(stream, formats=(info.format,)) as image:
+                if Image.MAX_IMAGE_PIXELS and image.width * image.height > Image.MAX_IMAGE_PIXELS:
+                    raise InvalidImageError("图片像素数超过安全解码上限。")
+                if image.size != (info.width, info.height):
+                    raise InvalidImageError("原图尺寸与记录不一致。")
+                if edge:
+                    image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+                ImageOps.exif_transpose(image, in_place=True)
+                return image.convert("RGBA")
+    except (OSError, ValueError, EOFError, SyntaxError, OverflowError, struct.error,
+            Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise InvalidImageError("无法读取图片，请检查原图是否缺失或损坏。") from exc
 
 
 def _decode_image(stream: BinaryIO) -> tuple[str, int, int]:

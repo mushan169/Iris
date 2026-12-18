@@ -4,7 +4,7 @@
 
 **M2-04 已支持回收站、批量恢复和确认后永久删除。** 桌面端支持建库、批量导入、查重、多重归类、批量编辑、关键词搜索、组合筛选、缩略图网格和原图预览。
 
-**M3-02 已支持按模型版本保存向量和跟踪单张素材的编码任务。** CLIP 和 Chinese-CLIP 已分别在本机 CPU 和 GPU 上验证。可查看[双语实验结果](docs/benchmarks/m3-01.md)和[离线验证命令](experiments/clip_retrieval/README.md)。桌面版继续使用关键词检索，日常管理无需安装 PyTorch 或下载模型。
+**M3-03 的 Python 服务已支持增量编码、文本搜图和以图搜图。** CLIP 和 Chinese-CLIP 已分别在本机 CPU 和 GPU 上验证。可查看[双语实验结果](docs/benchmarks/m3-01.md)和[离线验证命令](experiments/clip_retrieval/README.md)。桌面版继续使用关键词检索，日常管理无需安装 PyTorch 或下载模型。
 
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
@@ -120,6 +120,28 @@ with TemporaryDirectory() as folder:
 ```powershell
 $env:PYTHONPATH = "src"
 .\local_data\m3-01\Scripts\python.exe -X utf8 -m experiments.clip_retrieval.verify_storage --device cpu
+```
+
+### 增量编码和相似度检索
+
+从 `iris.services` 导入 `EmbeddingService`、`SearchService` 和 `AssetQuery`。在工作线程中使用已加载的 `encoder`，先遍历 `EmbeddingService(library).index_pending(encoder)`，每处理完一张就会返回该任务。只创建迭代器不会开始编码。可用 `limit=50` 限制单轮候选数量。中途停止遍历会保留已完成的结果，下次继续。新导入的图片在下一轮加入。失败和取消项需先显式 `retry`。
+
+创建 `search = SearchService(library)` 后，可按以下方式查询。检索只读，返回由 `SearchHit(asset_id, score)` 组成的元组，默认最多 20 条，按点积由高到低排列。仅已完成当前模型编码的可见素材参与排序。
+
+| 调用 | 用途 |
+| --- | --- |
+| `search.by_text("夜晚路灯下的人物", encoder, top_k=10, query=AssetQuery(tag="光影", orientation="landscape"))` | 先筛选带「光影」标签的横图，再按文本相似度取前 10 张 |
+| `search.by_asset(asset_id, model)` | 用库内已有向量查找相似图。`model` 可从 `EmbeddingService(library).list_models()` 选择，无需加载权重。默认排除自身，可指定 `exclude_self=False` |
+| `search.by_asset(asset_id, encoder)` | 若参考图还没索引，仅在内存中编码一次。已索引则复用向量 |
+| `search.by_file(path, encoder, exclude_self=True)` | 读取库外静态图片，按原文件 SHA-256 排除同一文件的副本。默认保留副本，外部图片不会导入 |
+
+三种查询均接受 `folder_id`、`query`、`top_k`。`query.text` 仍用于元数据关键词过滤。空结果时可先检查 `progress(model)` 和过滤条件。可选依赖 `.[search]` 提供 NumPy 点积，已有模型环境包含 NumPy。未安装时，库内已索引图片可用 Python 3.12 标准库计算。
+
+已准备本地快照后，可在项目根目录运行[完整检索示例](experiments/clip_retrieval/verify_search.py)。脚本仅使用临时库和合成图，不访问个人素材。
+
+```powershell
+$env:PYTHONPATH = "src"
+.\local_data\m3-01\Scripts\python.exe -X utf8 -m experiments.clip_retrieval.verify_search --device cpu
 ```
 
 ### 回收站
@@ -240,4 +262,4 @@ with TemporaryDirectory() as folder:
 
 在项目根目录运行 `python -X utf8 -m scripts.benchmark_m1` 可复现 M1 完整验收。脚本只处理临时生成的数据。小样本与结果说明见[开发辅助脚本](scripts/README.md)。
 
-下一任务 M3-03 将实现增量编码、归一化点积、Top-K、过滤和以图搜图。详见[迭代路线](docs/roadmap.md)。
+下一任务 M3-04 将接入桌面检索、取消与重试，并处理模型缺失和显存不足。详见[迭代路线](docs/roadmap.md)。
