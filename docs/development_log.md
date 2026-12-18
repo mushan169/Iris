@@ -524,3 +524,16 @@ Windows 11、Python 3.12.16。起始提交 `beec5a9`，`git pull --ff-only` 确�
 **边界与下一步**
 
 高色数图片的占比是抽样估计，细小笔触可能未入选。按解码后的 sRGB 数值分析，暂未单独转换嵌入 ICC 配置。合成图计时无法代表高分辨率绘画库的吞吐。下一任务 M4-02 为 pHash 近似重复候选。
+
+## 2026-12-18 · M4-02 · 近似重复候选
+
+从 `05f18bc` 开始，`git pull --ff-only` 确认已同步。新增 [64 位感知指纹](../src/iris/analysis/phash.py)、[扫描服务](../src/iris/services/duplicates.py)、[第 8 版数据库](database_design.md)和[并排核对窗口](benchmarks/m4-02.png)。按需扫描全库，支持取消、增量继续和失败详情。指纹只提供候选，确认移入回收站时再次校验两张原图。未添加依赖，未操作用户素材库。
+
+| 验证 | 实测 |
+| --- | --- |
+| Windows 11、Conda `iris`，设置 `$env:QT_SCALE_FACTOR='1.5'` 后运行 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/unit/test_phash.py tests/integration/test_duplicate_service.py tests/integration/test_duplicate_desktop.py tests/integration/test_library_migration.py tests/integration/test_library_service.py` | 69 项通过，涵盖第 1 至 7 版迁移回滚、候选与穷举对照、透明及 EXIF、取消、错误恢复和关闭 |
+| 用 `05f18bc` 源码建第 7 版临时库，导入四种格式的 12 张图 | 备份升级后 42 个主色、12 个测试向量与任务、24 条标签关联、2 张回收站素材均保留。验证并发写入、算法版本重算、整库移动、原图摘要和永久删除级联 |
+| `coast-v1` 的 216 张合成图分别与 88 × 88 缩小图、质量 73 的 JPEG 对照 | 432 对指纹差异均不超过 3 位。另用 10,000 个相同指纹计算出 49,995,000 对，仅保留前 200 对 |
+| 离屏 Qt、9 张临时图片，其中一张帆船图另有两份 JPEG 变体 | 找出 3 对，核对后移入回收站 1 张，剩余 1 对，关闭后网格显示 8 张。另验证确认框默认取消、恢复、失效后重扫与刷新 |
+
+发现核对期间另一个窗口移走保留图时，拒绝本次操作后主网格可能仍显示旧内容。已在检测到失效后刷新，并补充回归断言。默认差异上限 6 位，窗口最多展示最近 200 对。相似构图可能误报，旋转或大幅裁切可能漏报。下一步 M4-03 用户确认式 AI 标签建议。

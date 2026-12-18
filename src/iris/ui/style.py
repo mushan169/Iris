@@ -40,6 +40,8 @@ QWidget#sidebar { background: #1e1f25; border-right: 1px solid #303138; }
 QWidget#metadata { background: #1e1f25; border-left: 1px solid #303138; }
 QWidget#fields, QWidget#metadata QScrollArea { background: #1e1f25; border: none; }
 QLabel#editTitle { font-size: 17px; font-weight: 600; }
+QWidget#compareCard { background: #22232a; border: 1px solid #393a43; border-radius: 10px; }
+QLabel#compareDistance { color: #d7cbff; background: #39334e; padding: 5px 10px; border-radius: 6px; }
 QLabel#editError { color: #ffb6a8; }
 QWidget#metadata QLineEdit, QWidget#metadata QPlainTextEdit {
     background: #17181d; border: 1px solid #40424c; border-radius: 6px; padding: 7px;
@@ -127,6 +129,10 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
                 p.setBrush(QColor.fromHsv(248 + i * 4, 118 - i * 9, 255))
                 p.drawEllipse(QRectF(-2.6, -11.4, 5.2, 8.2))
                 p.rotate(360 / 7)
+        elif name == "compare":
+            p.drawRoundedRect(QRectF(8, 8, 13, 13), 2, 2)
+            _line(p, (5, 16), (3, 16), (3, 3), (16, 3), (16, 5))
+            _line(p, (10, 17), (13, 14), (16, 17), (18, 15))
         elif name == "palette":
             p.setPen(Qt.PenStyle.NoPen)
             for x, y, shade in [(12, 7, "#ffc180"), (7, 16, "#65d9c9"), (17, 16, "#bb9aff")]:

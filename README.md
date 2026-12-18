@@ -8,6 +8,8 @@
 
 **M4-01 已支持色板与颜色检索。** 选图查看最多五种主色和占比，点击色块筛选相近配色。基础桌面环境即可使用，也可以和 AI 搜图组合。查看[色板截图](docs/benchmarks/m4-01.png)和[联合查询截图](docs/benchmarks/m4-01-search.png)。
 
+**M4-02 已支持近似图片查重。** 在全库中找出可能经过缩放或压缩的近似图片，逐对查看后决定是否移入回收站。查看[对比截图](docs/benchmarks/m4-02.png)。
+
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
 - 长期特色：色彩、构图、姿态分析与绘画参考板。
@@ -109,6 +111,13 @@ python -m iris
 
 主色按不透明度加权，全透明图片记为已处理且没有主色。高色数图片使用抽样估计，细小色点可能没有进入色板。按解码后的 sRGB 数值计算，暂未单独转换嵌入式 ICC 配置。屏幕上的整数占比会因舍入略有误差。
 
+## 查找近似重复图片
+
+1. 在回收站以外的视图点击顶栏「查重」，选择最大指纹差异，点击「扫描全库」。扫描范围包括所有已导入且未移入回收站的素材，不受当前筛选影响，无需 AI 环境。
+2. 首次扫描生成本地指纹。取消后可再次扫描，已完成的指纹会保留。原图损坏时查看「失败详情」，修复后重新扫描。最大差异默认 6 位，可选 0–16 位。即使差异为 0，两张图片也可能不同。
+3. 窗口显示候选总数，按差异从小到大最多展示 200 对。用「上一对」「下一对」或左右方向键切换。滚轮缩放，拖动平移。对比图长边上限 1,440 像素，细节有疑问时可回到主界面查看原图。
+4. 保留两张可直接跳到下一对。只有点击指定图片下的「移入回收站…」并再次确认，才会移动那一张。涉及它的其他候选会从当前列表移除。可从回收站恢复，查重窗口没有永久删除操作。
+
 ## Python 接口
 
 ### 创建和打开素材库
@@ -135,7 +144,11 @@ with TemporaryDirectory() as folder:
 
 无效路径、非空建库目标和损坏的库会触发 `iris.domain.library.LibraryError`。不支持的版本会触发其子类 `UnsupportedVersionError`。具体格式与检查规则见[数据库设计](docs/database_design.md)。
 
-首次打开第 1 至 6 版数据库时，Iris 会将原数据库备份到库内 `backups/`，再升级到第 7 版。库 UUID 和 `library.json` 格式版本不变。旧版程序无法打开升级后的数据库。库内备份仅含 SQLite 数据，完整备份还需保留清单和原图。
+首次打开第 1 至 7 版数据库时，Iris 会将原数据库备份到库内 `backups/`，再升级到第 8 版。库 UUID 和 `library.json` 格式版本不变。旧版程序无法打开升级后的数据库。库内备份仅含 SQLite 数据，完整备份还需保留清单和原图。
+
+### 近似重复候选
+
+使用 `iris.services.DuplicateService(library).scan(threshold=6, limit=200)`。可传入 `cancel` 事件和 `on_progress(stage, completed, total)` 回调。`hash` 阶段按需生成指纹，`compare` 阶段比较已完成的可见图片。报告提供 `scanned`、`failures`、`cancelled`、匹配总对数 `total` 和按距离排序的 `pairs`。可指定 1–1,000 对返回上限。每对含 `left`、`right` 两个素材 UUID 和 `distance`。扫描不会移动或删除图片。
 
 ### 色板与颜色条件
 
@@ -303,4 +316,4 @@ with TemporaryDirectory() as folder:
 
 在项目根目录运行 `python -X utf8 -m scripts.benchmark_m1` 可复现 M1 完整验收。脚本只处理临时生成的数据。小样本与结果说明见[开发辅助脚本](scripts/README.md)。
 
-M3-05 已完成[固定插画集评测](docs/benchmarks/m3-05.md)。可按[复现说明](experiments/model_benchmark/README.md)复核分数或在本地重跑。下一任务为 M4-02 pHash 近似重复候选，详见[迭代路线](docs/roadmap.md)。
+M3-05 已完成[固定插画集评测](docs/benchmarks/m3-05.md)。可按[复现说明](experiments/model_benchmark/README.md)复核分数或在本地重跑。下一任务为 M4-03 用户确认式 AI 标签建议，详见[迭代路线](docs/roadmap.md)。

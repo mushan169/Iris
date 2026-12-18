@@ -56,6 +56,7 @@ class Header(QWidget):
         bar.addSpacing(8)
         bar.addWidget(self.divider)
         self.library = MenuButton("folder")
+        self._library_name = ""
         menu = QMenu(self)
         self.create = menu.addAction("新建素材库    Ctrl+N")
         self.open = menu.addAction("打开素材库    Ctrl+O")
@@ -77,10 +78,12 @@ class Header(QWidget):
             action.setData(order)
         sorting.triggered.connect(self._sort)
         self.sort.setMenu(sorting)
+        self.duplicates = button("查重", "compare")
+        self.duplicates.setToolTip("扫描全库并逐对核对近似重复图片")
         self.folder = button("导入文件夹", "folder")
         self.files = button("导入图片", "plus", "primary")
         self.files.setToolTip("选择一张或多张图片 (Ctrl+I)")
-        for control in (self.reload, self.sort, self.similarity, self.folder, self.files):
+        for control in (self.reload, self.sort, self.similarity, self.duplicates, self.folder, self.files):
             bar.addWidget(control)
         self.set_library("")
 
@@ -90,12 +93,23 @@ class Header(QWidget):
 
     def set_library(self, name: str) -> None:
         self.similarity.hide()
-        self.library.setText(self.library.fontMetrics().elidedText(
-            name, Qt.TextElideMode.ElideMiddle, 155
-        ).replace("&", "&&") + "     ")
+        self._library_name = name
+        self._fit_name()
         self.library.setToolTip(name)
-        for control in (self.divider, self.library, self.sort, self.reload, self.files, self.folder):
+        for control in (self.divider, self.library, self.sort, self.reload,
+                        self.duplicates, self.folder, self.files):
             control.setVisible(bool(name))
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fit_name()
+
+    def _fit_name(self) -> None:
+        compact = self.width() < 960
+        self.layout().setSpacing(6 if compact else 10)
+        self.library.setText(self.library.fontMetrics().elidedText(
+            self._library_name, Qt.TextElideMode.ElideMiddle, 88 if compact else 155
+        ).replace("&", "&&") + "     ")
 
 
 class EmptyState(QWidget):

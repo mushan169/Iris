@@ -4,6 +4,8 @@ from uuid import UUID
 
 from iris.domain.assets import ImageInfo
 from iris.domain.library import Library, LibraryError
+from iris.infrastructure.storage.images import decode_verified
+from iris.infrastructure.storage.library import check_asset_file
 from iris.infrastructure.thumbnails.cache import Raster, ThumbnailSize, render
 from iris.services.assets import AssetService
 
@@ -25,3 +27,14 @@ class ImageService:
 
     def preview(self, asset_id: UUID) -> Raster:
         return render(self._library, self._info(asset_id), None)
+
+    def comparison(self, asset_id: UUID) -> Raster:
+        """Read a verified original, limiting memory for side-by-side review."""
+        info = self._info(asset_id)
+        path = self._library.root / info.relative_path
+        try:
+            check_asset_file(path)
+            with decode_verified(path, info, edge=1440) as image:
+                return Raster(image.width, image.height, image.tobytes())
+        except OSError as exc:
+            raise LibraryError("无法读取对比图片，请检查原图。") from exc

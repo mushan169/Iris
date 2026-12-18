@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -265,6 +265,18 @@ def _migrate_6_to_7(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 7")
 
 
+def _migrate_7_to_8(connection: sqlite3.Connection) -> None:
+    # A perceptual hash can match many assets. Only the asset ID is unique.
+    connection.execute("""
+        CREATE TABLE asset_hashes (
+            asset_id TEXT PRIMARY KEY NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+            algorithm TEXT NOT NULL CHECK (typeof(algorithm) = 'text' AND length(algorithm) > 0),
+            digest BLOB NOT NULL CHECK (typeof(digest) = 'blob' AND length(digest) = 8)
+        ) WITHOUT ROWID
+    """)
+    connection.execute("PRAGMA user_version = 8")
+
+
 def _upgrade(connection: sqlite3.Connection, version: int) -> None:
     if version == 1:
         _migrate_1_to_2(connection)
@@ -278,6 +290,8 @@ def _upgrade(connection: sqlite3.Connection, version: int) -> None:
         _migrate_5_to_6(connection)
     if version <= 6:
         _migrate_6_to_7(connection)
+    if version <= 7:
+        _migrate_7_to_8(connection)
 
 
 def initial_database(library_id: UUID) -> bytes:
@@ -319,6 +333,8 @@ def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: b
         raise LibraryError("素材库缺少回收站任务保护。")
     if version >= 7 and not {"palettes", "colors"} <= tables:
         raise LibraryError("素材库缺少色板或主色表。")
+    if version >= 8 and "asset_hashes" not in tables:
+        raise LibraryError("素材库缺少感知哈希表。")
     return version
 
 
@@ -356,6 +372,8 @@ def verify_database(path: Path, library_id: UUID) -> None:
         if version >= 7:
             db.execute("SELECT asset_id, color_count FROM palettes LIMIT 0")
             db.execute("SELECT asset_id, rank, lab_l, lab_a, lab_b, hex, weight FROM colors LIMIT 0")
+        if version >= 8:
+            db.execute("SELECT asset_id, algorithm, digest FROM asset_hashes LIMIT 0")
         if version >= 3 and db.execute("""
             WITH RECURSIVE tree(id) AS (
                 SELECT id FROM folders WHERE parent_id IS NULL

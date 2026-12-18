@@ -6,6 +6,7 @@ from iris.domain.embeddings import Embedding, EmbeddingJob, EmbeddingProgress, M
 from iris.domain.metadata import MetadataPatch, MetadataSelection
 from iris.services.assets import AssetService
 from iris.services.colors import PaletteResult, PaletteService
+from iris.services.duplicates import DuplicatePair, DuplicateReport, DuplicateService
 from iris.services.embeddings import EmbeddingService
 from iris.services.folders import FolderService
 from iris.services.images import ImageService, Raster, ThumbnailSize
@@ -20,6 +21,9 @@ __all__ = [
     "AssetQuery",
     "ColorFilter",
     "ColorSwatch",
+    "DuplicatePair",
+    "DuplicateReport",
+    "DuplicateService",
     "Embedding",
     "EmbeddingJob",
     "EmbeddingProgress",

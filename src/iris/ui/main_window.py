@@ -27,6 +27,7 @@ from iris.services import (
 from iris.ui.ai_bar import AIBar
 from iris.ui.asset_model import AssetModel
 from iris.ui.controls import EmptyState, Footer, Header
+from iris.ui.duplicates import DuplicateDialog
 from iris.ui.folders import FolderPanel
 from iris.ui.grid import AssetGrid
 from iris.ui.metadata import MetadataPanel
@@ -91,6 +92,7 @@ class MainWindow(QMainWindow):
         self.model = AssetModel(self)
         self.preview = Preview(self, self.model)
         self.header = Header()
+        self.duplicates: DuplicateDialog | None = None
         self.search = SearchBar()
         self.footer = Footer()
         self.empty = EmptyState()
@@ -129,6 +131,7 @@ class MainWindow(QMainWindow):
         self.header.folder.clicked.connect(self.choose_folder)
         self.header.sort_changed.connect(self.reload)
         self.header.reload.clicked.connect(self.refresh)
+        self.header.duplicates.clicked.connect(self._find_duplicates)
         self.search.changed.connect(lambda defer: self.reload(defer=defer))
         self.search.palette_button.toggled.connect(self._toggle_colors)
         self.search.colors.index.clicked.connect(self._index_palettes)
@@ -181,6 +184,28 @@ class MainWindow(QMainWindow):
 
     def _selected_ids(self) -> tuple[UUID, ...]:
         return tuple(self.model.asset(index.row()).id for index in self.grid.selectedIndexes())
+
+    def _find_duplicates(self) -> None:
+        if self._busy or not self.model.library or self.model.trashed:
+            return
+        self._set_busy(True)
+        self.duplicates = DuplicateDialog(self, self.model.library)
+        self.duplicates.finished.connect(self._end_duplicates)
+        self.duplicates.open()
+
+    def _end_duplicates(self) -> None:
+        dialog = self.duplicates
+        if dialog is None:
+            return
+        self.duplicates = None
+        dialog.deleteLater()
+        self._set_busy(False)
+        if dialog.moved:
+            self._notice(f"已将 {dialog.moved} 张候选素材移入回收站")
+        if dialog.moved or dialog.stale:
+            self.refresh()
+        elif self.stack.currentWidget() is self.loading and self.ai.source is None:
+            self.reload()
 
     def _toggle_colors(self, enabled: bool) -> None:
         colors = self.search.colors
@@ -373,6 +398,7 @@ class MainWindow(QMainWindow):
             if self.folders.in_trash != self.model.trashed:
                 self.search.reset(notify=False)
             self.search.ai.setVisible(not self.folders.in_trash)
+            self.header.duplicates.setVisible(not self.folders.in_trash)
             self.search.palette_button.setVisible(not self.folders.in_trash)
             if self.folders.in_trash:
                 self.search.palette_button.setChecked(False)
@@ -638,6 +664,12 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.duplicates is not None:
+            self.duplicates.reject()
+            if self.duplicates is not None:
+                event.ignore()
+                QTimer.singleShot(30, self.close)
+                return
         if not self._closing:
             if self.metadata.data is not None:
                 if not self.metadata.isEnabled() or not self.metadata.can_discard():

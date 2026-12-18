@@ -11,6 +11,7 @@ from iris.infrastructure.database.trash import SQLiteTrashRepository
 from iris.infrastructure.storage.library import LibraryBusyError, import_access
 from iris.infrastructure.storage.trash import original_present, remove_original, verify_original
 from iris.infrastructure.thumbnails.cache import discard_thumbnails
+from iris.services.assets import AssetService
 
 
 def _selection(ids: Iterable[UUID]) -> tuple[UUID, ...]:
@@ -38,6 +39,18 @@ class TrashService:
         with self._access():
             self._repository.move_to_trash(ids)
         return len(ids)
+
+    def move_duplicate(self, selected: Asset, keep: Asset, *, confirmed: bool = False) -> None:
+        """Recheck both displayed originals under the import/trash lock before moving one."""
+        if confirmed is not True or selected.id == keep.id:
+            raise LibraryError("请确认要移入回收站的图片和保留的另一张图片。")
+        with self._access():
+            assets = AssetService(self._library).get_assets((selected.id, keep.id))
+            if assets != (selected, keep):
+                raise LibraryError("候选素材已变化，请重新扫描。")
+            for asset in assets:
+                verify_original(self._library, asset)
+            self._repository.move_to_trash((selected.id,))
 
     def restore(self, asset_ids: Iterable[UUID]) -> int:
         ids = _selection(asset_ids)

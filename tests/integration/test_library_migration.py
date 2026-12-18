@@ -8,11 +8,12 @@ from uuid import UUID, uuid4
 import pytest
 from PIL import Image
 
+from iris.domain.colors import hex_to_lab
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database import library as database
 from iris.services import (
-    AssetService, Embedding, EmbeddingService, FolderService, LibraryService, MetadataService,
-    ModelInfo, PaletteService,
+    AssetService, ColorSwatch, Embedding, EmbeddingService, FolderService, ImportService,
+    LibraryService, MetadataService, ModelInfo, PaletteService,
 )
 
 
@@ -53,6 +54,8 @@ def assert_schema(path: Path, library: Library, version: int) -> None:
             expected.update(("models", "jobs", "embeddings"))
         if version >= 7:
             expected.update(("palettes", "colors"))
+        if version >= 8:
+            expected.add("asset_hashes")
         assert names == expected
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -62,7 +65,7 @@ def test_open_migrates_once_and_preserves_original_database(legacy_library: Libr
     manifest = (root / "library.json").read_bytes()
     assert legacy_library.format_version == 1
     assert LibraryService().open(root) == legacy_library
-    assert_schema(root / "library.db", legacy_library, 7)
+    assert_schema(root / "library.db", legacy_library, 8)
     (backup,) = (root / "backups").glob("*.db")
     assert_schema(backup, legacy_library, 1)
 
@@ -95,6 +98,9 @@ def test_open_rejects_mismatched_identity_before_migration(legacy_library: Libra
     "DROP TABLE colors",
     "ALTER TABLE palettes RENAME COLUMN color_count TO old_count",
     "ALTER TABLE colors RENAME COLUMN lab_l TO old_l",
+    "DROP TABLE asset_hashes",
+    "ALTER TABLE asset_hashes RENAME COLUMN digest TO old_digest",
+    "ALTER TABLE asset_hashes RENAME COLUMN algorithm TO old_algorithm",
 ])
 def test_invalid_schema_is_not_silently_recreated(tmp_path: Path, damage: str) -> None:
     root = LibraryService().create(tmp_path / "invalid.irislib").root
@@ -111,7 +117,7 @@ def test_invalid_schema_is_not_silently_recreated(tmp_path: Path, damage: str) -
 @pytest.mark.parametrize(
     "step", [
         "_migrate_1_to_2", "_migrate_2_to_3", "_migrate_3_to_4", "_migrate_4_to_5",
-        "_migrate_5_to_6", "_migrate_6_to_7",
+        "_migrate_5_to_6", "_migrate_6_to_7", "_migrate_7_to_8",
     ]
 )
 def test_failed_migration_rolls_back_and_retries_with_new_backup(
@@ -137,7 +143,7 @@ def test_failed_migration_rolls_back_and_retries_with_new_backup(
     original = first_backup.read_bytes()
 
     assert LibraryService().open(root) == legacy_library
-    assert_schema(root / "library.db", legacy_library, 7)
+    assert_schema(root / "library.db", legacy_library, 8)
     assert first_backup.read_bytes() == original
     (second_backup,) = set(backups.glob("*.db")) - {first_backup}
     assert_schema(second_backup, legacy_library, 1)
@@ -166,7 +172,7 @@ def seed_v6_vector(db: sqlite3.Connection, asset_id: UUID, timestamp: str) -> Em
     return vector
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 5, 6])
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6, 7])
 def test_upgrade_preserves_imported_image_and_backup(
     legacy_library: Library, tmp_path: Path, version: int
 ) -> None:
@@ -213,10 +219,23 @@ def test_upgrade_preserves_imported_image_and_backup(
         if version >= 6:
             database._migrate_5_to_6(db)
             vector = seed_v6_vector(db, asset_id, timestamp)
+        if version >= 7:
+            database._migrate_6_to_7(db)
+            teal = ColorSwatch("#008080", hex_to_lab("#008080"), 1.0)
+            db.execute("INSERT INTO palettes(asset_id, color_count) VALUES (?, 1)", (str(asset_id),))
+            db.execute("""
+                INSERT INTO colors(asset_id, rank, lab_l, lab_a, lab_b, hex, weight)
+                VALUES (?, 1, ?, ?, ?, ?, ?)
+            """, (str(asset_id), *teal.lab, teal.hex, teal.weight))
 
     library = LibraryService().open(root)
-    assert_schema(root / "library.db", library, 7)
-    assert PaletteService(library).counts() == (0, 1)
+    assert_schema(root / "library.db", library, 8)
+    with database.transaction(root / "library.db", write=False) as db:
+        assert db.execute("SELECT count(*) FROM asset_hashes").fetchone() == (0,)
+    if version >= 7:
+        assert PaletteService(library).get(asset_id) == (teal,)
+    else:
+        assert PaletteService(library).counts() == (0, 1)
     if version >= 6:
         assert EmbeddingService(library).get(asset_id, vector.model) == vector
     (backup,) = (root / "backups").glob(f"library-v{version}-*.db")
@@ -240,3 +259,24 @@ def test_upgrade_preserves_imported_image_and_backup(
     assert all(folder.asset_count == 1 for folder in reopened)
     assert target.read_bytes() == source.read_bytes()
     assert list((root / "backups").iterdir()) == [backup]
+
+
+def test_hash_schema_validates_algorithm_and_eight_byte_blob(tmp_path: Path) -> None:
+    library = LibraryService().create(tmp_path / "感知哈希.irislib")
+    path = tmp_path / "样本.png"
+    with Image.new("RGB", (30, 20), "teal") as image:
+        image.save(path)
+    result = ImportService(library).import_file(path)
+    assert result.operation
+    key = str(result.operation.asset.id)
+    insert = "INSERT INTO asset_hashes(asset_id, algorithm, digest) VALUES (?, ?, ?)"
+    with database.transaction(library.root / "library.db", write=True) as db:
+        for values in (
+            (key, "", bytes(8)), (key, "v1", "12345678"), (key, "v1", bytes(7)),
+            (key, "v1", bytes(9)), (str(uuid4()), "v1", bytes(8)),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(insert, values)
+        digest = bytes.fromhex("ff00123456789abc")
+        db.execute(insert, (key, "v1", digest))
+        assert db.execute("SELECT digest FROM asset_hashes").fetchone() == (digest,)
