@@ -29,3 +29,27 @@ python -X utf8 -m scripts.benchmark_m1
 - `audit` 包含原图、导入日志、缓存文件的数量及文件字节数。重启和移动后会比较同一轮的库身份、资产顺序及元数据、数据库和清单摘要、缩略图路径与修改时间。
 
 详见 [M1-05 Windows 验收报告](../docs/benchmarks/m1-05.md)。
+
+## M6 万张素材库压测
+
+在项目根目录使用已安装 Iris 和 Pillow 的 Python 3.12 环境。第一条测试命令只导入 97 张，覆盖翻页和尾页。第二条执行完整压测。第三条另建一个万张临时库，完成相同测量后继续测试备份与恢复。
+
+```powershell
+conda activate iris
+python -X utf8 -m scripts.benchmark_m6 --count 97 --rounds 3
+python -X utf8 -m scripts.benchmark_m6
+python -X utf8 -m scripts.benchmark_m6 --backup
+```
+
+[脚本](benchmark_m6.py)只在系统临时目录创建合成图和独立素材库，不接受外部路径。默认导入 10,000 张互不重复的 48 × 32 PNG。改名移动源目录后，在同一进程内重新打开库，按文件名遍历所有分页，再依次查询常见词、单个完整文件名、无匹配词。最后逐一校验源图和库内原图的 SHA-256、导入日志及 SQLite 完整性，退出时清理临时目录。
+
+- `--count` 范围为 1 到 10,000。`--rounds` 控制三种查询各执行多少次，范围为 1 到 100，默认 30。
+- 可选 `--backup` 在同一临时目录下创建独立备份和新库。仅需同时验证脚本和备份流程时，可用 `--count 7 --rounds 2 --backup`。备份、校验、恢复分别计时，之后重新打开恢复库，遍历所有分页，并对照原库核对素材身份、元数据、原图及导入日志。
+- 每导入 500 张及批次结束时向标准错误流写入进度。全程成功后标准输出给出 JSON，出现异常时退出码非零。
+- `import_s` 只计批量导入。`reopen_ms` 单独计开库。`browse` 按每页 96 张统计元数据读取时间。`search` 统计匹配总数和首个结果页一起返回的耗时。P50 和 P95 取升序样本的第 `ceil(n × p)` 项，序号从 1 起。
+
+实测数据和适用范围见 [M6-02 万张压测记录](../docs/benchmarks/m6-02.md)。桌面网格和缩略图计时使用上方的 M1 脚本。
+
+## M6 Windows 候选包
+
+[构建脚本](package_windows.py)使用与源码一致的独立安装环境，只打包基础桌面程序。解压生成的 ZIP 后会在临时目录运行 `Iris.exe --smoke-test`。安装、验证、包内文件和同名输出保护见[构建及实测记录](../docs/benchmarks/m6-windows.md)。

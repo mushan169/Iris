@@ -67,6 +67,9 @@ class Header(QWidget):
         menu = QMenu(self)
         self.create = menu.addAction("新建素材库    Ctrl+N")
         self.open = menu.addAction("打开素材库    Ctrl+O")
+        menu.addSeparator()
+        self.backup = menu.addAction("备份当前素材库…")
+        self.restore = menu.addAction("校验或恢复备份…")
         self.library.setMenu(menu)
         bar.addWidget(self.library)
         bar.addStretch()
@@ -100,11 +103,11 @@ class Header(QWidget):
 
     def set_library(self, name: str) -> None:
         self.similarity.hide()
-        self._library_name = name
+        self._library_name = name or "素材库"
         self._fit_name()
-        self.library.setToolTip(name)
-        for control in (self.divider, self.library, self.sort, self.reload,
-                        self.duplicates, self.folder, self.files):
+        self.library.setToolTip(name or "新建、打开或恢复素材库")
+        self.backup.setEnabled(bool(name))
+        for control in (self.sort, self.reload, self.duplicates, self.folder, self.files):
             control.setVisible(bool(name))
 
     def resizeEvent(self, event: QResizeEvent) -> None:

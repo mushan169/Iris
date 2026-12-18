@@ -27,6 +27,7 @@ from iris.services import (
 )
 from iris.ui.ai_bar import AIBar
 from iris.ui.asset_model import AssetModel
+from iris.ui.backup import BackupDialog
 from iris.ui.boards import BoardDialog
 from iris.ui.controls import EmptyState, Footer, Header
 from iris.ui.duplicates import DuplicateDialog
@@ -106,6 +107,7 @@ class MainWindow(QMainWindow):
         self.tag_dialog: TagDialog | None = None
         self.smart_dialog: SmartDialog | None = None
         self.boards: BoardDialog | None = None
+        self.backup_dialog: BackupDialog | None = None
         self.search = SearchBar()
         self.footer = Footer()
         self.empty = EmptyState()
@@ -140,6 +142,8 @@ class MainWindow(QMainWindow):
 
         self.header.create.triggered.connect(lambda: self.choose_library(True))
         self.header.open.triggered.connect(lambda: self.choose_library(False))
+        self.header.backup.triggered.connect(lambda: self._show_backup(restore=False))
+        self.header.restore.triggered.connect(lambda: self._show_backup(restore=True))
         self.header.files.clicked.connect(self.choose_files)
         self.header.folder.clicked.connect(self.choose_folder)
         self.header.sort_changed.connect(self.reload)
@@ -203,6 +207,27 @@ class MainWindow(QMainWindow):
 
     def _selected_ids(self) -> tuple[UUID, ...]:
         return tuple(self.model.asset(index.row()).id for index in self.grid.selectedIndexes())
+
+    def _show_backup(self, *, restore: bool) -> None:
+        if self._busy or (not restore and self.model.library is None):
+            return
+        self._set_busy(True)
+        self.model.paging_paused = True
+        self.backup_dialog = BackupDialog(self, self.model.library, restore=restore)
+        self.backup_dialog.finished.connect(self._end_backup)
+        self.backup_dialog.open()
+
+    def _end_backup(self) -> None:
+        if self.backup_dialog is None:
+            return
+        root = self.backup_dialog.open_root
+        self.backup_dialog.deleteLater()
+        self.backup_dialog = None
+        self._set_busy(False)
+        if root is not None:
+            self.open_library(root)
+        elif self.stack.currentWidget() is self.loading and self.ai.source is None:
+            self.reload()
 
     def _open_boards(self) -> None:
         if self._busy or self.model.trashed or not self.model.library:
@@ -820,6 +845,12 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.backup_dialog is not None:
+            self.backup_dialog.reject()
+            if self.backup_dialog is not None:
+                event.ignore()
+                QTimer.singleShot(30, self.close)
+                return
         if self.boards is not None:
             self.boards.reject()
             if self.boards is not None:

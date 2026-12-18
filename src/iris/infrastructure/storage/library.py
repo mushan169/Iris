@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from time import monotonic, sleep
-from typing import BinaryIO
 from uuid import UUID
 
 from iris.domain.library import Library, LibraryError
@@ -52,19 +51,18 @@ def _manifest_bytes(library: Library) -> bytes:
     return data
 
 
-def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise LibraryError("素材库标识文件包含重复字段。")
+        raise LibraryError("清单文件包含重复字段。")
     return fields
 
 
-def _read_manifest(root: Path, stream: BinaryIO) -> Library:
-    data = stream.read(MAX_MANIFEST_BYTES + 1)
+def parse_manifest(root: Path, data: bytes) -> Library:
     if len(data) > MAX_MANIFEST_BYTES:
         raise LibraryError("素材库标识文件过大。")
     try:
-        fields = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields)
+        fields = json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
         if not isinstance(fields, dict) or not isinstance(fields.get("id"), str):
             raise LibraryError("素材库标识文件缺少有效的 UUID。")
         return Library(
@@ -88,7 +86,7 @@ def undo_creation(path: Path, created: os.stat_result) -> None:
             path.unlink()
 
 
-def _write_new(path: Path, data: bytes, rollback: ExitStack) -> None:
+def write_new(path: Path, data: bytes, rollback: ExitStack) -> None:
     with path.open("xb") as stream:
         rollback.callback(undo_creation, path, os.fstat(stream.fileno()))
         stream.write(data)
@@ -128,7 +126,7 @@ def _lock_file(fd: int, *, wait: bool = True) -> None:
 
 
 @contextmanager
-def library_access(root: Path) -> Iterator[Library]:
+def locked_library(root: Path) -> Iterator[tuple[Library, bytes]]:
     """Check sidecars only after any active Iris writer has closed its transaction."""
     check_directory_path(root)
     for relative in DIRECTORIES:
@@ -146,7 +144,14 @@ def library_access(root: Path) -> Iterator[Library]:
             sidecar = root / ("library.db" + suffix)
             if sidecar.exists() or sidecar.is_symlink():
                 raise LibraryError("数据库存在事务或共享文件，请先确认素材库已正常关闭。")
-        yield _read_manifest(root, stream)
+        data = stream.read(MAX_MANIFEST_BYTES + 1)
+        yield parse_manifest(root, data), data
+
+
+@contextmanager
+def library_access(root: Path) -> Iterator[Library]:
+    with locked_library(root) as (library, _):
+        yield library
 
 
 @contextmanager
@@ -210,8 +215,8 @@ class LocalLibraryStore:
                     path = root / relative
                     path.mkdir()
                     rollback.callback(undo_creation, path, path.lstat())
-                _write_new(root / "library.db", initial_database(library.id), rollback)
-                _write_new(root / "library.json", manifest, rollback)
+                write_new(root / "library.db", initial_database(library.id), rollback)
+                write_new(root / "library.json", manifest, rollback)
                 rollback.pop_all()
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise LibraryError("创建素材库失败，请检查目录、写入权限和磁盘空间。") from exc

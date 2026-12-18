@@ -584,3 +584,36 @@ M4-01 至 M4-03 本轮验收完成。下一任务为 M5-01 动态智能文件夹
 - 150% 专项复跑中 `test_color_rule_waits_for_old_inspection_to_publish` 曾在异步网格尚未填充时按行取图，引发 `IndexError`。等待导航结束且 3 行已经可用后再选择。`python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_smart_desktop.py` 连续 5 轮各 9 项通过，随后重跑专项和全量均通过。
 
 画布使用缩略图，大幅放大后细节有限。旧库升级前的 SQLite 备份不含图片，下一项为 M6-01 一致性备份与恢复。
+
+## 2026-12-18 · M6 · 整库备份、万张验证与本地候选版
+
+本次推进 R17 和 R18。[使用手册](guide.md)包含从新建库到恢复的实际操作及三张离屏 Qt 截图。[测试报告](benchmarks/m6.md)汇总测试命令、适用范围和未完成的用户验收。[第三方清单](third_party.md)、[版本记录](../CHANGELOG.md)及路线图已同步。
+
+**变更**
+
+- `BackupService` 和 `LocalBackupStore` 按导入、编码、库事务的顺序取得锁，暂停 Iris 写入。SQLite backup API 生成 `snapshot.db`，复制库标识和已导入原图（含回收站）。生成独立 SHA-256 清单。校验时检查清单、身份、路径、文件摘要、导入日志、完整性和外键。数据库仍为第 9 版。
+- 恢复仅在独立新目录或空目录执行，校验后最后发布入口文件。迁移仅操作副本。取消时按本次创建的文件身份回退。异常退出留下的非空目录禁止覆盖。桌面端加入后台任务、进度、取消和失败重试，恢复成功后由用户决定是否打开。
+- 按 M6 的 v1.0 目标将本机测试版本设为 `1.0.0rc1`。`pyproject.toml` 通过 setuptools 读取 `iris.__version__`，刷新 Conda `iris` 和可选 AI 环境的可编辑安装。基础包在独立 venv 中非编辑安装，通过 PyInstaller onedir 构建。未捆绑 AI 运行库和模型，未签名，未发布。
+
+**执行与结果**
+
+| 本机验证 | 结果 |
+| --- | --- |
+| `python -X utf8 -m pytest -q -rs --tb=short -W error` | 438 项通过，1 项因已安装 Qt 跳过，67.32 秒。单独使用 `PYTHONPATH=src` 和 `python -S -X utf8 -m iris` 验证缺少 Qt 时返回 1 并提示安装 |
+| 150% 缩放下运行[六个专项测试文件](benchmarks/m6.md) | 101 项通过，14.30 秒。创建与恢复子进程各在复制第一张原图后强制退出，返回 73。源文件摘要不变，半成品无法打开，另选新目录可重试 |
+| `python -X utf8 -m scripts.benchmark_m6`，再加 `--backup` | 两轮各导入 10,000 张 48 × 32 合成图，用时 292.445 和 295.657 秒。第二轮备份、校验、恢复用时分别为 47.307、9.306、49.032 秒。105 页、全部原图和导入日志复核通过。仅测同盘服务层，见[实测条件](benchmarks/m6-02.md) |
+| D 盘临时库 → C 盘备份 → D 盘新库 | 四种格式各一张 3840 × 2160 合成图，共 25,491,302 字节。17 张表共 67 行逐值一致，含参考板、智能规则、标签、回收站、色板、指纹与四个模拟三维向量。核对四张原图 SHA-256 |
+| `python -X utf8 -m compileall -q src tests scripts`，运行 README 示例和相对文件链接检查 | 编译通过，6 段 Python 示例执行成功，所查链接目标均存在 |
+| 三个项目环境执行 `python -m iris --version`，独立打包环境另加 `-I` | 均输出 `Iris 1.0.0rc1`。核对安装源码与工作区 84 个 Python 文件、版本元数据和 ZIP 内容一致 |
+| [Windows 打包与复验](benchmarks/m6-windows.md) | `dist/Iris-1.0.0rc1-windows-x64.zip`，34,791,744 字节，119 个文件。CRC、文档、截图和声明校验通过。在中文含空格目录解压，限制 PATH、屏蔽 CUDA，运行 `Iris.exe --smoke-test` 返回 0。另核对原生窗口标题和正常退出 |
+
+**复现与调整**
+
+- 首轮参考板断言把备份前已移入回收站的图片当作可用图块。改为与备份时的占位比较，并验证恢复原图后状态回到正常。
+- 在关键词延迟加载期间打开备份窗口，关闭后可能停在读取页。关闭时重新发起未完成的普通检索。两个入口在默认及 150% 缩放均通过。
+- 用损坏路径或时间戳运行 `test_reject_corruption_even_with_recomputed_digest`，曾在 Windows 残留 `library.db`。显式关闭未读完的 SQLite 游标后回滚正常。旧快照升级时同步登记迁移前副本，取消后原空目录保持为空。增加目标目录混入其他文件的检查。
+- 刷新可编辑安装后，`PYTHONPATH=src` 仍可能先读取旧的 `.egg-info`。在项目根目录重新生成本机 setuptools `egg_info` 后，包元数据与命令行版本一致。打包初测问题与处理见[Windows 记录](benchmarks/m6-windows.md)。
+
+**待办**
+
+本机为既有 Windows 11 家庭版，未找到 Windows Sandbox 或可用的 Hyper-V 管理命令。独立 Python 环境、无模型依赖、软件渲染与隐藏 CUDA 的测试均已执行。M6-02 仍需全新 Windows 及实际无独显设备。M6-04 待用户验收、权属和许可核查，特别是 Qt 随附条款与原生依赖。未对外上传或准备正式申报材料。

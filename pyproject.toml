@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iris-visual-assets"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Local-first visual asset management for drawing and illustration"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -17,6 +17,9 @@ dev = ["pytest>=8,<10"]
 
 [project.scripts]
 iris = "iris.main:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "iris.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

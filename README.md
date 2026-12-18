@@ -2,6 +2,8 @@
 
 面向绘画学习者、插画师和视觉创作者的本地优先桌面素材管理工具。
 
+**M6 · 本地候选版 `1.0.0rc1`** 支持备份整个素材库、单独校验和恢复到新目录。Windows x64 基础包用于离线试用，未签名、未对外发布。参阅[使用手册](docs/guide.md)、[测试报告](docs/benchmarks/m6.md)、[第三方清单](docs/third_party.md)和[版本记录](CHANGELOG.md)。
+
 **M2-04 已支持回收站、批量恢复和确认后永久删除。** 桌面端支持建库、批量导入、查重、多重归类、批量编辑、关键词搜索、组合筛选、缩略图网格和原图预览。
 
 **M3-04 已接入桌面 AI 搜图。** 支持本地增量索引、中英文语义搜索和以图搜图。CLIP 和 Chinese-CLIP 已分别在本机 CPU 和 GPU 上验证。日常管理和关键词搜索无需安装 PyTorch 或下载模型。
@@ -34,9 +36,32 @@
 | [开发日志](docs/development_log.md) | 已完成、未验证、下一步 |
 | [M1 验收报告](docs/benchmarks/m1-05.md) | 千张导入、网格遍历、进程重启和整库移动的实测结果 |
 | [M3 检索评测](docs/benchmarks/m3-05.md) | 216 张合成插画的中英文查询、以图搜图、标签对照、延迟与资源占用 |
+| [M6 万张压测](docs/benchmarks/m6-02.md) | 导入、重开、分页、关键词检索和原图核验 |
+| [Windows 候选包](docs/benchmarks/m6-windows.md) | 安装、构建、离线验收和已知限制 |
 | [决策记录](docs/decisions/0001-baseline.md) | 当前架构选择及权衡 |
 | [AGENTS.md](AGENTS.md) | Codex / AI 编程协作约束 |
 | [软著准备](docs/copyright/README.md) | 证据留存和材料规划 |
+
+## 备份与恢复
+
+左上角点库名 →「备份当前素材库…」，建议另选一块磁盘上的空目录。备份包含回收站的原图、元数据和数据库中的向量。完成后可点「校验备份」。首页也能从「素材库」→「校验或恢复备份…」选择含 `backup.json` 的备份。恢复到独立新目录，核对完成后再点「打开恢复的素材库」。详见[操作截图与故障处理](docs/guide.md)。
+
+使用 Python 服务时，`BackupService.create`、`verify`、`restore` 可接收 `cancel` 事件和 `on_progress` 回调。示例仅操作临时目录。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from iris.services import BackupService, LibraryService
+
+with TemporaryDirectory() as work:
+    root = Path(work)
+    library = LibraryService().create(root / "绘画参考")
+    service = BackupService()
+    backup = service.create(library, root / "备份")
+    assert service.verify(backup.root) == backup
+    result = service.restore(backup.root, root / "恢复的库")
+    assert LibraryService().open(result.root).id == library.id
+```
 
 ## Windows 开发环境（Conda + PowerShell）
 

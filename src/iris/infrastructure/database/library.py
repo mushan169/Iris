@@ -1,7 +1,7 @@
 """SQLite connections, identity checks and versioned library migrations."""
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -351,9 +351,11 @@ def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: b
     return version
 
 
-def _backup(path: Path, version: int) -> None:
+def _backup(path: Path, version: int, on_backup: Callable[[Path], None] | None) -> None:
     backup = path.parent / "backups" / f"library-v{version}-{uuid4().hex}.db"
     backup.touch(exist_ok=False)
+    if on_backup is not None:
+        on_backup(backup)
     # The migration holds a reserved write lock. Read its pre-migration snapshot
     # through a separate connection so backup() never waits on its own writer.
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source:
@@ -361,11 +363,12 @@ def _backup(path: Path, version: int) -> None:
             source.backup(target)
 
 
-def verify_database(path: Path, library_id: UUID) -> None:
-    """Back up the verified original once, even across multiple migration steps."""
+def inspect_database(path: Path, library_id: UUID, *, full: bool = False) -> int:
+    """Validate without modifying even a database from an older library."""
     with transaction(path, write=False) as db:
         version = check_identity(db, library_id, allow_upgrade=True)
-        if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+        check = "PRAGMA integrity_check(1)" if full else "PRAGMA quick_check(1)"
+        if db.execute(check).fetchone() != ("ok",):
             raise LibraryError("素材库数据库完整性检查失败。")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise LibraryError("素材库数据库外键检查失败。")
@@ -402,9 +405,17 @@ def verify_database(path: Path, library_id: UUID) -> None:
             SELECT (SELECT count(*) FROM tree) <> (SELECT count(*) FROM folders)
         """).fetchone()[0]:
             raise LibraryError("素材库的文件夹层级存在循环。")
+    return version
+
+
+def verify_database(
+    path: Path, library_id: UUID, *, on_backup: Callable[[Path], None] | None = None,
+) -> None:
+    """Back up the verified original once, even across multiple migration steps."""
+    version = inspect_database(path, library_id)
     if version < SCHEMA_VERSION:
         with transaction(path, write=True) as db:
             if check_identity(db, library_id, allow_upgrade=True) != version:
                 raise LibraryError("数据库版本已变化，请重新打开素材库。")
-            _backup(path, version)
+            _backup(path, version, on_backup)
             _upgrade(db, version)

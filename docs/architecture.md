@@ -53,7 +53,7 @@ M5-02、M5-03 的 [BoardService](../src/iris/services/boards.py) 使用独立图
 
 以下服务待实现。
 
-- BackupService：一致性备份、临时位置恢复、校验后切换。
+- `BackupService` 通过 `BackupStore` 创建、校验或恢复完整副本。仅在用户确认后打开恢复库。
 
 ## 3. Qt UI 与并发
 
@@ -93,6 +93,10 @@ M1-03 为同一个库的导入和恢复增加独立的互斥锁，避免重开�
 
 ## 4. 健壮性
 
+M6-01 由 `BackupDialog` 调用后台任务，`BackupTask` 提供进度回调和取消事件。创建备份依次取得导入与永久删除共用锁、编码锁、库事务锁。在同一锁定区间读取标识、执行 SQLite backup API、核对快照并复制原图。这样可以防止数据库快照与磁盘文件跨越两次写操作。代价是复制期间其他事务可能超时，界面会暂停翻页和编辑，退出对话框时恢复未执行的查询。
+
+恢复直接在独立空目录构建副本，以便支持跨卷和用户选中的已有空目录。入口文件最后才在同一目录内改名，避免替换用户目录。源备份全程只读，旧版迁移和缓存初始化均作用于新库。备份格式、取消和异常退出策略见[数据库与素材库](database_design.md)。
+
 数据库与磁盘无法共享原子事务：导入使用 staging + 持久化操作记录；崩溃后按记录恢复。备份先暂停写入，通过 SQLite backup API 获取一致快照，复制核心文件并校验；恢复到新目录，不直接覆盖当前库。派生数据可清理重建。
 
 AI 为可选依赖，在首次使用时延迟导入。检测 CPU/CUDA，失败时报告原因并允许用户选择 CPU 或关闭 AI；基础管理在未安装 PyTorch 时照常可用。
@@ -105,6 +109,6 @@ M3-01 的[验证脚本](../experiments/clip_retrieval/README.md)和依赖仅存�
 
 ## 6. 依赖与发布
 
-M1-02 使用 Pillow 检查图片，GUI 和开发工具沿用可选依赖。V0.3 单独验证 Python、PyTorch、CUDA、模型兼容性并锁定版本。安装包优先 PyInstaller onedir（待测试），模型权重不与基础包捆绑。第三方许可和产品许可发布前审核。
+M1-02 使用 Pillow 检查图片，GUI 和开发工具沿用可选依赖。V0.3 单独验证 Python、PyTorch、CUDA、模型兼容性并锁定版本。M6 采用 PyInstaller onedir 生成 Windows x64 基础版 ZIP，方便逐项核查插件、动态库和许可，避免每次启动解包。模型权重和 AI 运行库单独配置。见[Windows 测试记录](benchmarks/m6-windows.md)与[第三方清单](third_party.md)。
 
 M3-03 将 NumPy 2.x 列为可选的 `search` 依赖，仅在有候选需要排序时导入。核对本机 NumPy 2.5.0 安装包的许可元数据和许可文件，许可表达式为 `BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0`。打包时需保留随附许可及声明。
