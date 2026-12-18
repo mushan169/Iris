@@ -1,0 +1,218 @@
+"""Inspect a selected illustration and narrow the current search by one swatch."""
+
+from functools import partial
+from uuid import UUID
+
+from PySide6.QtCore import QLibraryInfo, QSignalBlocker, QSize, Qt, QTranslator, Signal, Slot
+from PySide6.QtGui import QColor, QResizeEvent
+from PySide6.QtWidgets import (
+    QApplication, QColorDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider, QWidget,
+)
+
+from iris.domain.colors import MAX_COLORS
+from iris.domain.library import Library, LibraryError
+from iris.services import ColorFilter, ColorSwatch, PaletteService
+from iris.ui.controls import button
+from iris.ui.style import icon
+from iris.ui.tasks import Tasks
+
+
+def _inspect(
+    service: PaletteService, selected: UUID | None,
+) -> tuple[tuple[int, int], tuple[ColorSwatch, ...] | None, str]:
+    palette = None
+    error = ""
+    if selected is not None:
+        try:
+            palette = service.ensure(selected)
+        except LibraryError as exc:
+            error = str(exc)
+    return service.counts(), palette, error
+
+
+class ColorBar(QWidget):
+    changed = Signal(bool)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("colorBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.tasks = Tasks(self)
+        self.tasks.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
+        self._revision = 0
+        self._service: PaletteService | None = None
+        self._selected: UUID | None = None
+        self._hex: str | None = None
+        self._coverage = ""
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(22, 8, 22, 8)
+        layout.setSpacing(8)
+        self.pick = button("选择颜色", "palette")
+        self.pick.setAccessibleName("选择筛选颜色")
+        self.pick.setToolTip("选取一种颜色或输入十六进制色值，筛选已提取色板的素材")
+        self.pick.setFixedWidth(108)
+        self.pick.clicked.connect(self._choose)
+        self.clear = button("", "close", "flat")
+        self.clear.setFixedWidth(28)
+        self.clear.setToolTip("仅清除颜色条件")
+        self.clear.setAccessibleName("清除颜色")
+        self.clear.clicked.connect(lambda: self._apply(None))
+        self.threshold = QLabel()
+        self.threshold.setFixedWidth(58)
+        self.tolerance = QSlider(Qt.Orientation.Horizontal)
+        self.tolerance.setRange(0, 100)
+        self.tolerance.setFixedWidth(136)
+        self.tolerance.setAccessibleName("颜色容差")
+        self.tolerance.setToolTip("Lab 色差上限（ΔE76） · 0 只匹配相同色值，数值越大范围越广")
+        self.tolerance.valueChanged.connect(self._adjust)
+        for control in (self.pick, self.clear, self.threshold, self.tolerance):
+            layout.addWidget(control)
+        divider = QLabel()
+        divider.setObjectName("rule")
+        divider.setFixedSize(1, 22)
+        layout.addWidget(divider)
+        self.hint = QLabel()
+        self.hint.setObjectName("muted")
+        self.hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.hint, 1)
+        self.swatches: list[QPushButton] = []
+        for _ in range(MAX_COLORS):
+            swatch = QPushButton()
+            swatch.setObjectName("swatch")
+            swatch.setFixedWidth(60)
+            swatch.setIconSize(QSize(19, 19))
+            swatch.setCursor(Qt.CursorShape.PointingHandCursor)
+            swatch.clicked.connect(lambda checked=False, item=swatch: self._apply(item.property("hex")))
+            self.swatches.append(swatch)
+            layout.addWidget(swatch)
+        layout.addStretch()
+        self.status = QLabel()
+        self.status.setObjectName("muted")
+        self.index = QPushButton("提取色板")
+        self.index.setToolTip("补齐全库尚未提取的色板，包括上次失败或未处理的图片")
+        self.index.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self.status)
+        layout.addWidget(self.index)
+        self.dismiss()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        compact = event.size().width() < 960
+        self.layout().setSpacing(5 if compact else 8)
+        self.tolerance.setFixedWidth(65 if compact else 136)
+        self._show_coverage()
+
+    def _show_coverage(self) -> None:
+        prefix = "已提取 " if self._coverage and self.width() >= 960 else ""
+        self.status.setText(prefix + self._coverage)
+        self.status.setToolTip(f"已提取色板 / 全库可见素材（含全透明图）   {self._coverage}")
+
+    def query(self) -> ColorFilter | None:
+        return ColorFilter(self._hex, self.tolerance.value()) if self._hex else None
+
+    def _choose(self) -> None:
+        # Use Qt's hex input and bundled translations even on an English Windows desktop.
+        translations = QTranslator()
+        path = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        localized = translations.load("qtbase_zh_CN", path)
+        if localized:
+            QApplication.installTranslator(translations)
+        try:
+            color = QColorDialog.getColor(
+                QColor(self._hex or "#B9A7FF"), self, "选择主色",
+                QColorDialog.ColorDialogOption.DontUseNativeDialog,
+            )
+        finally:
+            if localized:
+                QApplication.removeTranslator(translations)
+        if color.isValid():
+            self._apply(color.name().upper())
+
+    def _apply(self, value: str | None) -> None:
+        previous = self._hex
+        self._hex = value
+        self.pick.setText(value or "选择颜色")
+        self.pick.setIcon(icon("swatch", value) if value else icon("palette"))
+        self.clear.setEnabled(value is not None)
+        if previous != value:
+            self.changed.emit(False)
+
+    def _adjust(self, value: int) -> None:
+        self.threshold.setText(f"容差 {value}")
+        if self._hex:
+            self.changed.emit(True)
+
+    def reset(self) -> None:
+        with QSignalBlocker(self):
+            self._apply(None)
+            self.tolerance.setValue(15)
+
+    def activate(self, library: Library, selected: UUID | None) -> None:
+        self._service = PaletteService(library)
+        self._selected = selected
+        self.show()
+        self.refresh()
+
+    def dismiss(self) -> None:
+        self._revision += 1
+        self.tasks.pool.clear()
+        self._service = None
+        self._selected = None
+        self._coverage = ""
+        self._show_coverage()
+        self.reset()
+        self.hide()
+
+    def selection(self, selected: UUID | None) -> None:
+        if self._service and selected != self._selected:
+            self._selected = selected
+            self.refresh()
+
+    def refresh(self) -> None:
+        if self._service is None:
+            return
+        self._revision += 1
+        self.tasks.pool.clear()
+        self.index.setEnabled(False)
+        # Wait for any queued writes before starting a new color query.
+        self.pick.setEnabled(False)
+        self._display("正在读取色板…" if self._selected else "选择一张素材查看主色与占比")
+        self.tasks.start(self._revision, partial(_inspect, self._service, self._selected))
+
+    def _display(self, message: str, palette: tuple[ColorSwatch, ...] = ()) -> None:
+        self.hint.setText(message)
+        self.hint.setToolTip(message)
+        self.hint.setVisible(bool(message))
+        for i, item in enumerate(self.swatches):
+            item.setVisible(i < len(palette))
+            if i < len(palette):
+                swatch = palette[i]
+                item.setProperty("hex", swatch.hex)
+                item.setIcon(icon("swatch", swatch.hex))
+                item.setText(f"{swatch.weight:.0%}" if swatch.weight >= .01 else "<1%")
+                item.setToolTip(f"{swatch.hex}   {swatch.weight:.2%}   ·   点击按此颜色筛选")
+                item.setAccessibleName(f"按主色 {swatch.hex} 筛选，占比 {swatch.weight:.2%}")
+
+    @Slot(object, object, str)
+    def _finished(self, revision: int, result: object, error: str) -> None:
+        if revision != self._revision:
+            return
+        self.pick.setEnabled(True)
+        if not isinstance(result, tuple):
+            self._coverage = ""
+            self._show_coverage()
+            self._display(error)
+            return
+        (ready, total), palette, message = result
+        self._coverage = f"{ready} / {total}"
+        self._show_coverage()
+        self.index.setEnabled(ready < total)
+        if message:
+            self._display(message)
+        elif palette is not None:
+            self._display("" if palette else "图片完全透明，没有可见主色", palette)
+        elif not total:
+            self._display("请先导入图片")
+        elif not ready:
+            self._display("选图查看主色，或提取全库色板后筛选")

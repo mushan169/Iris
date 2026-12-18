@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 from iris.domain.library import Library, LibraryError
 from iris.services import (
     AssetQuery, AssetService, EmbeddingProgress, FolderService, ImportService, LibraryService,
-    SearchHit, TrashService,
+    PaletteResult, PaletteService, SearchHit, TrashService,
 )
 from iris.services.ai import AISession, AISettings, DeviceUnavailableError
 from iris.ui.main_window import MainWindow
@@ -112,6 +112,34 @@ def start_search(window: MainWindow) -> None:
     window.ai.text.setText("暖色的傍晚")
     wait_for(window.ai.submit.isEnabled)
     QTest.keyClick(window.ai.text, Qt.Key.Key_Return)
+
+
+def test_search_failure_during_palette_batch_restores_grid(
+    window: MainWindow, session: FakeSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window.search.palette_button.click()
+    wait_for(window.search.colors.index.isEnabled)
+    session.release.clear()
+    start_search(window)
+    wait_for(session.started.is_set)
+    release = Event()
+    original = PaletteService.index_pending
+
+    def pause(service: PaletteService, *, cancel: Event) -> Iterator[PaletteResult]:
+        assert release.wait(10)
+        yield from original(service, cancel=cancel)
+
+    monkeypatch.setattr(PaletteService, "index_pending", pause)
+    window.search.colors.index.click()
+    try:
+        assert window._busy
+        session.error = LibraryError("测试检索失败")
+        session.release.set()
+        wait_for(lambda: window.ai.source is None)
+    finally:
+        release.set()
+    wait_for(lambda: not window._busy and window.model.rowCount() == 3)
+    assert window.stack.currentWidget() is window.grid and not window.model.ranked
 
 
 def test_ranked_grid_filters_preview_and_trash(window: MainWindow, session: FakeSession) -> None:

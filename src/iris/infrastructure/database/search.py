@@ -12,10 +12,10 @@ def fold_text(value: str) -> str:
 
 def asset_filter(
     query: AssetQuery, folder_id: UUID | None, *, trashed: bool = False
-) -> tuple[str, list[str | int]]:
+) -> tuple[str, list[str | int | float]]:
     clauses = ["a.imported_at IS NOT NULL"]
     clauses.append("a.deleted_at IS NOT NULL" if trashed else "a.deleted_at IS NULL")
-    params: list[str | int] = []
+    params: list[str | int | float] = []
     if folder_id is not None:
         clauses.append("a.id IN (SELECT asset_id FROM asset_folders WHERE folder_id = ?)")
         params.append(str(folder_id))
@@ -37,6 +37,22 @@ def asset_filter(
             "WHERE tag_id = (SELECT id FROM tags WHERE name_key = ?))"
         )
         params.append(fold_text(query.tag.strip()))
+    if color := query.color:
+        # One match per asset, even if several swatches are inside the Lab sphere.
+        if color.tolerance == 0:
+            clauses.append("EXISTS (SELECT 1 FROM colors c WHERE c.asset_id = a.id AND c.hex = ?)")
+            params.append(color.hex)
+        else:
+            clauses.append("""
+                EXISTS (SELECT 1 FROM colors c WHERE c.asset_id = a.id AND
+                    (c.lab_l - ?) * (c.lab_l - ?) +
+                    (c.lab_a - ?) * (c.lab_a - ?) +
+                    (c.lab_b - ?) * (c.lab_b - ?) <= ?)
+            """)
+            for coordinate in color.lab:
+                params.extend((coordinate, coordinate))
+            # Squaring a rounded boundary distance may lose a few ULPs.
+            params.append(color.tolerance ** 2 * (1 + 1e-15))
     term = fold_text(query.text.strip())
     if term:
         # IN avoids duplicate assets when several tags match the same phrase.

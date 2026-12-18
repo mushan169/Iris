@@ -130,7 +130,7 @@ class FolderPanel(QWidget):
         self.setObjectName("sidebar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFixedWidth(222)
-        self._compact = False
+        self._compact = 0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(5)
@@ -195,11 +195,16 @@ class FolderPanel(QWidget):
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        compact = event.size().height() < 355
+        height = event.size().height()
+        compact = 2 if height < 270 else 1 if height < 355 else 0
         if self._compact != compact:
             self._compact = compact
-            self.layout().setSpacing(2 if compact else 5)
-            self.setStyleSheet("QPushButton { min-height: 24px; }" if compact else "")
+            # Leave room for a folder row when both search panels are expanded.
+            margin = 2 if compact == 2 else 10
+            self.layout().setContentsMargins(12, margin, 12, margin)
+            self.layout().setSpacing((5, 2, 0)[compact])
+            self.setStyleSheet(("", "QPushButton { min-height: 24px; }",
+                                "QPushButton { min-height: 20px; font-size: 12px; }")[compact])
 
     @property
     def folder_id(self) -> UUID | None:

@@ -3,12 +3,14 @@
 from html import escape
 
 from PySide6.QtCore import QPointF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPaintEvent, QPen, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPaintEvent, QPen, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLineEdit, QPushButton, QWidget,
+    QComboBox, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from iris.domain.assets import SUPPORTED_FORMATS, AssetQuery
+from iris.ui.colors import ColorBar
+from iris.ui.controls import button
 from iris.ui.style import icon
 
 
@@ -18,6 +20,7 @@ class Choice(QComboBox):
     def __init__(self, label: str, width: int, options: list[tuple[str, object]]) -> None:
         super().__init__()
         self.setAccessibleName(label)
+        self.full_width = width
         self.setFixedSize(width, 34)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMaxVisibleItems(12)
@@ -40,9 +43,10 @@ class Choice(QComboBox):
             fg = "#d3c7ff" if active else "#c8c9d1"
             painter.setPen(QColor(fg if self.isEnabled() else "#858694"))
             rect = self.rect().adjusted(10, 0, -23, 0)
-            text = self.fontMetrics().elidedText(
-                self.currentText(), Qt.TextElideMode.ElideRight, rect.width()
-            )
+            label = self.currentText()
+            if not active and self.width() < self.full_width:
+                label = label.removeprefix("全部")
+            text = self.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, rect.width())
             painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
             x, y = self.width() - 14, self.height() // 2
             painter.setPen(QPen(painter.pen().color(), 1.4))
@@ -57,7 +61,11 @@ class SearchBar(QWidget):
         super().__init__()
         self.setObjectName("search")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        line = QHBoxLayout(self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        line = QHBoxLayout()
+        layout.addLayout(line)
         line.setContentsMargins(22, 10, 22, 10)
         line.setSpacing(8)
         self.ai = QPushButton(icon("spark", "#c6b7ff"), "AI 搜图")
@@ -65,6 +73,12 @@ class SearchBar(QWidget):
         self.ai.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ai.setCheckable(True)
         self.ai.setToolTip("展开本地语义搜索、以图搜图与索引管理")
+        self.palette_button = button("色板", "palette", "colorSwitch")
+        self.palette_button.setCheckable(True)
+        self.palette_button.setToolTip("查看素材主色、提取全库色板和按颜色筛选")
+        self.colors = ColorBar()
+        self.colors.changed.connect(self.changed)
+        layout.addWidget(self.colors)
         self.field = Choice("搜索范围", 103, [
             ("全部字段", "all"), ("文件名", "name"), ("标签", "tag"),
             ("作者", "author"), ("备注", "note"), ("来源", "source_url"),
@@ -103,20 +117,30 @@ class SearchBar(QWidget):
         for choice in self.choices[1:]:
             line.addWidget(choice)
         line.addWidget(self.clear)
+        line.addWidget(self.palette_button)
         line.addWidget(self.ai)
         escape = QShortcut(QKeySequence("Esc"), self, activated=self.reset)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.hide()
 
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        compact = event.size().width() < 960
+        for choice, width in zip(self.choices, (80, 90, 68, 68, 78), strict=True):
+            choice.setFixedWidth(width if compact else choice.full_width)
+        self._placeholder()
+
     def _placeholder(self) -> None:
         scope = self.field.currentText() if self.field.currentIndex() else "关键词"
-        self.text.setPlaceholderText(f"搜索{scope}  (Ctrl+F)")
+        shortcut = "  (Ctrl+F)" if self.width() >= 960 else ""
+        self.text.setPlaceholderText(f"搜索{scope}{shortcut}")
 
     def query(self) -> AssetQuery:
         return AssetQuery(
             text=self.text.text().replace("\x00", "").strip(), field=self.field.currentData(),
             tag=self.tag.currentData(), rating=self.rating.currentData(),
             orientation=self.orientation.currentData(), format=self.format.currentData(),
+            color=self.colors.query(),
         )
 
     def set_tags(self, names: tuple[str, ...]) -> None:
@@ -136,6 +160,7 @@ class SearchBar(QWidget):
     def reset(self, *, notify: bool = True) -> None:
         with QSignalBlocker(self):
             self.text.clear()
+            self.colors.reset()
             for choice in self.choices:
                 choice.setCurrentIndex(0)
         if notify:

@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -240,6 +240,31 @@ def _migrate_5_to_6(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 6")
 
 
+def _migrate_6_to_7(connection: sqlite3.Connection) -> None:
+    # A completed transparent image has a palette with zero colors. Absence means pending.
+    connection.execute("""
+        CREATE TABLE palettes (
+            asset_id TEXT PRIMARY KEY NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+            color_count INTEGER NOT NULL
+                CHECK (typeof(color_count) = 'integer' AND color_count BETWEEN 0 AND 5)
+        ) WITHOUT ROWID
+    """)
+    connection.execute("""
+        CREATE TABLE colors (
+            asset_id TEXT NOT NULL REFERENCES palettes(asset_id) ON DELETE CASCADE,
+            rank INTEGER NOT NULL CHECK (typeof(rank) = 'integer' AND rank BETWEEN 1 AND 5),
+            lab_l REAL NOT NULL CHECK (lab_l BETWEEN 0 AND 100),
+            lab_a REAL NOT NULL CHECK (lab_a BETWEEN -128 AND 128),
+            lab_b REAL NOT NULL CHECK (lab_b BETWEEN -128 AND 128),
+            hex TEXT NOT NULL CHECK (hex GLOB '#[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]'),
+            weight REAL NOT NULL CHECK (weight > 0 AND weight <= 1),
+            PRIMARY KEY (asset_id, rank),
+            UNIQUE (asset_id, hex)
+        ) WITHOUT ROWID
+    """)
+    connection.execute("PRAGMA user_version = 7")
+
+
 def _upgrade(connection: sqlite3.Connection, version: int) -> None:
     if version == 1:
         _migrate_1_to_2(connection)
@@ -251,6 +276,8 @@ def _upgrade(connection: sqlite3.Connection, version: int) -> None:
         _migrate_4_to_5(connection)
     if version <= 5:
         _migrate_5_to_6(connection)
+    if version <= 6:
+        _migrate_6_to_7(connection)
 
 
 def initial_database(library_id: UUID) -> bytes:
@@ -290,6 +317,8 @@ def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: b
         raise LibraryError("素材库缺少模型、任务或向量表。")
     if version >= 6 and ("trigger", "cancel_trashed_jobs") not in objects:
         raise LibraryError("素材库缺少回收站任务保护。")
+    if version >= 7 and not {"palettes", "colors"} <= tables:
+        raise LibraryError("素材库缺少色板或主色表。")
     return version
 
 
@@ -324,6 +353,9 @@ def verify_database(path: Path, library_id: UUID) -> None:
             """)
             db.execute("SELECT id, kind, asset_id, model_id, state, attempt, error, updated_at FROM jobs LIMIT 0")
             db.execute("SELECT asset_id, model_id, dimension, vector, updated_at FROM embeddings LIMIT 0")
+        if version >= 7:
+            db.execute("SELECT asset_id, color_count FROM palettes LIMIT 0")
+            db.execute("SELECT asset_id, rank, lab_l, lab_a, lab_b, hex, weight FROM colors LIMIT 0")
         if version >= 3 and db.execute("""
             WITH RECURSIVE tree(id) AS (
                 SELECT id FROM folders WHERE parent_id IS NULL

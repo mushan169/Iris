@@ -23,3 +23,5 @@ M3-03 的 [test_semantic_search.py](test_semantic_search.py) 验证按需补齐�
 M3-04 的 [会话测试](test_ai_session.py) 和 [桌面测试](test_ai_desktop.py) 覆盖预检、重试上限、设备异常、结果排序、过期请求、切库和关闭。运行 `python -X utf8 -m pytest -q -W error tests/integration/test_ai_session.py tests/integration/test_ai_desktop.py`。另用[离屏模型验证](../../experiments/clip_retrieval/verify_desktop.py)检查真实模型取消后继续与三种检索。
 
 M3-05 的 [临时库评测测试](test_model_benchmark_integration.py) 用 12 张合成图与测试编码器核对标签对照、五种检索模式、参考图排除和计时。配套[单元测试](../unit/test_model_benchmark.py)核对 216 张图的摘要与标注、指标公式和记录复核。完整实测见[评测说明](../../experiments/model_benchmark/README.md)。
+
+M4-01 的[色板服务测试](test_palette_service.py)覆盖颜色阈值、分页、透明图片、已校验原图、移动、回滚、删除恢复和语义候选过滤。[桌面测试](test_palette_desktop.py)覆盖选图、点击色块、选色器、取消、重试及切库。另在 [AI 桌面测试](test_ai_desktop.py)中复现批量提取时 AI 查询失败的恢复过程。[迁移测试](test_library_migration.py)覆盖第 1 至 6 版库的备份升级与回滚。运行 `python -X utf8 -m pytest -q -W error tests/unit/test_colors.py tests/integration/test_palette_service.py tests/integration/test_palette_desktop.py tests/integration/test_ai_desktop.py tests/integration/test_library_migration.py tests/integration/test_library_service.py`。

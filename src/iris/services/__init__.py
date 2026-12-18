@@ -1,9 +1,11 @@
 """Application services for Iris."""
 
 from iris.domain.assets import AssetQuery
+from iris.domain.colors import ColorFilter, ColorSwatch
 from iris.domain.embeddings import Embedding, EmbeddingJob, EmbeddingProgress, ModelInfo, SearchHit
 from iris.domain.metadata import MetadataPatch, MetadataSelection
 from iris.services.assets import AssetService
+from iris.services.colors import PaletteResult, PaletteService
 from iris.services.embeddings import EmbeddingService
 from iris.services.folders import FolderService
 from iris.services.images import ImageService, Raster, ThumbnailSize
@@ -16,6 +18,8 @@ from iris.services.trash import TrashService
 __all__ = [
     "AssetService",
     "AssetQuery",
+    "ColorFilter",
+    "ColorSwatch",
     "Embedding",
     "EmbeddingJob",
     "EmbeddingProgress",
@@ -33,6 +37,8 @@ __all__ = [
     "MetadataPatch",
     "MetadataSelection",
     "MetadataService",
+    "PaletteResult",
+    "PaletteService",
     "SearchHit",
     "SearchService",
     "TrashService",

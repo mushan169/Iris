@@ -493,3 +493,34 @@ Windows 11、Python 3.12.16。`git pull --ff-only` 确认基线 `ce1c768` 已包
 **结论与边界**
 
 Chinese-CLIP 中文 Recall@10 为 75.42%，CLIP 为 7.03%。CLIP 的库内图片 Recall@10 为 88.89%，Chinese-CLIP 为 79.01%。跨设备有 16 组查询的前十名正例位置不同。主体标签对照使用预先给定的正确标签。没有清空系统缓存，真实绘画与人工偏好仍需另行评测。M3 本轮任务完成，下一步为 M4-01 色板提取与颜色检索。
+
+## 2026-12-18 · M4-01 · 色板提取与颜色检索
+
+**变更**
+
+- 新增[主色提取](../src/iris/analysis/colors.py)、[颜色值与仓储协议](../src/iris/domain/colors.py)、[色板服务](../src/iris/services/colors.py)和 [SQLite 仓储](../src/iris/infrastructure/database/colors.py)。在 Lab 空间聚类，按不透明度加权，以实际样本代表最多五种颜色。参数化筛选与关键词、虚拟文件夹、标签和 AI 候选共用，默认容差 15，容差 0 精确匹配色值。
+- [第 7 版数据库](database_design.md)将色板完成记录与各主色分开，区分待处理和已处理的全透明图片。单张按事务保存，开库只升级结构。全库提取可取消，修复原图后可补齐。没有新增依赖、下载模型或操作个人素材库。
+- 新增[桌面色板栏](../src/iris/ui/colors.py)，支持单选提色、查看比例、点击色块、中文取色器、容差滑块及批次进度。普通浏览与提色不需要模型。操作和限制见 [README](../README.md)。
+
+**实测**
+
+Windows 11、Python 3.12.16。起始提交 `beec5a9`，`git pull --ff-only` 确认已同步。仅使用独立临时库和合成图。
+
+| 命令或场景 | 结果 |
+| --- | --- |
+| 设置 `$env:QT_SCALE_FACTOR='1.5'` 后运行 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/unit/test_colors.py tests/integration/test_palette_service.py tests/integration/test_palette_desktop.py tests/integration/test_ai_desktop.py tests/integration/test_library_migration.py tests/integration/test_library_service.py` | 72 项通过，覆盖颜色边界、透明度、确定性、事务回滚、取消、竞态、界面操作和迁移 |
+| Conda `iris` 环境 `python -X utf8 -m pytest -q -rs --tb=short -W error` | 最终全量回归 285 项通过，35.07 秒。已安装 PySide6，跳过缺少该依赖的用例 1 项 |
+| `python -X utf8 -m compileall -q src tests` | 通过 |
+| 独立进程使用 `beec5a9` 源码创建第 6 版库，12 张 PNG、12 个测试向量、五星、标签，2 张在回收站 | 以当前源码升级到第 7 版，旧版备份、素材、任务和向量核对通过。先提取 10 张，恢复后补 2 张。4 线程重提同一张共 16 次，移动重开后原图摘要、色板、查询结果和外键均正常 |
+| 用 [coast-v1](../experiments/model_benchmark/README.md) 生成 216 张图，核对固定摘要，批量提取，整库移动后重开 | 一轮提取 7.87 秒，共 1,080 个主色，数据库增加 176,128 B。再次补齐无待办。用 `#D67E6A`、`#FFF3B7`、`#173347` 各查容差 0、5、15、30、100，共 15 组命中 ID 与逐张 `math.dist` 计算一致。SQLite 完整性和外键检查通过 |
+| Windows 原生 Qt 隐藏窗口，1140 × 760 和 840 × 520 | [单选一张后补齐另 11 张](benchmarks/m4-01.png)。按 `#D67E6A`、容差 15 命中 3 张。在同一文件夹用 Chinese-CLIP 和 CUDA 检索「落日下的帆船」，[帆船排在首位](benchmarks/m4-01-search.png)。另用 Qt 离屏模式验证真实中文取色器、色值提交和筛选 |
+
+**问题与处理**
+
+- 在输入关键词后 220 毫秒内立即启动批量提取，暂停分页可能吞掉首查。AI 查询在同一时段失败也可能让网格停在加载中。现于批次结束后恢复尚未显示的普通列表，并重新执行已激活的颜色筛选。两条路径已加入回归测试。
+- 选图自动提取未提交时立即选色可能漏查。现在串行等待选图检查完成才允许选色，切库后丢弃迟到结果。缺失主色行的色板在单选时自动重建。调整双面板下的小窗口布局，复核 10,000 张计数、五个色块及文件夹操作无重叠。
+- 新增桌面测试首次使用 `QTest.qWait` 轮询，5 个用例在开库等待时超时。改用项目已有的 `QEventLoop` 和定时器等待方式，运行 `python -X utf8 -m pytest -q -W error tests/integration/test_palette_desktop.py`，5 项通过。
+
+**边界与下一步**
+
+高色数图片的占比是抽样估计，细小笔触可能未入选。按解码后的 sRGB 数值分析，暂未单独转换嵌入 ICC 配置。合成图计时无法代表高分辨率绘画库的吞吐。下一任务 M4-02 为 pHash 近似重复候选。

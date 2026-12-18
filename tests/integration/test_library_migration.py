@@ -1,15 +1,19 @@
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import asdict
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from PIL import Image
 
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database import library as database
-from iris.services import AssetService, FolderService, LibraryService, MetadataService
+from iris.services import (
+    AssetService, Embedding, EmbeddingService, FolderService, LibraryService, MetadataService,
+    ModelInfo, PaletteService,
+)
 
 
 @pytest.fixture
@@ -47,6 +51,8 @@ def assert_schema(path: Path, library: Library, version: int) -> None:
             assert "deleted_at" in columns
         if version >= 6:
             expected.update(("models", "jobs", "embeddings"))
+        if version >= 7:
+            expected.update(("palettes", "colors"))
         assert names == expected
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -56,7 +62,7 @@ def test_open_migrates_once_and_preserves_original_database(legacy_library: Libr
     manifest = (root / "library.json").read_bytes()
     assert legacy_library.format_version == 1
     assert LibraryService().open(root) == legacy_library
-    assert_schema(root / "library.db", legacy_library, 6)
+    assert_schema(root / "library.db", legacy_library, 7)
     (backup,) = (root / "backups").glob("*.db")
     assert_schema(backup, legacy_library, 1)
 
@@ -85,8 +91,12 @@ def test_open_rejects_mismatched_identity_before_migration(legacy_library: Libra
     "DROP TRIGGER cancel_trashed_jobs",
     "DROP TABLE embeddings",
     "ALTER TABLE models RENAME COLUMN revision TO version_name",
+    "DROP TABLE palettes",
+    "DROP TABLE colors",
+    "ALTER TABLE palettes RENAME COLUMN color_count TO old_count",
+    "ALTER TABLE colors RENAME COLUMN lab_l TO old_l",
 ])
-def test_invalid_embedding_schema_is_not_silently_recreated(tmp_path: Path, damage: str) -> None:
+def test_invalid_schema_is_not_silently_recreated(tmp_path: Path, damage: str) -> None:
     root = LibraryService().create(tmp_path / "invalid.irislib").root
     path = root / "library.db"
     with database.transaction(path, write=True) as db:
@@ -99,7 +109,10 @@ def test_invalid_embedding_schema_is_not_silently_recreated(tmp_path: Path, dama
 
 
 @pytest.mark.parametrize(
-    "step", ["_migrate_1_to_2", "_migrate_2_to_3", "_migrate_3_to_4", "_migrate_4_to_5", "_migrate_5_to_6"]
+    "step", [
+        "_migrate_1_to_2", "_migrate_2_to_3", "_migrate_3_to_4", "_migrate_4_to_5",
+        "_migrate_5_to_6", "_migrate_6_to_7",
+    ]
 )
 def test_failed_migration_rolls_back_and_retries_with_new_backup(
     legacy_library: Library, monkeypatch: pytest.MonkeyPatch, step: str
@@ -124,13 +137,36 @@ def test_failed_migration_rolls_back_and_retries_with_new_backup(
     original = first_backup.read_bytes()
 
     assert LibraryService().open(root) == legacy_library
-    assert_schema(root / "library.db", legacy_library, 6)
+    assert_schema(root / "library.db", legacy_library, 7)
     assert first_backup.read_bytes() == original
     (second_backup,) = set(backups.glob("*.db")) - {first_backup}
     assert_schema(second_backup, legacy_library, 1)
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 5])
+def seed_v6_vector(db: sqlite3.Connection, asset_id: UUID, timestamp: str) -> Embedding:
+    model = ModelInfo(
+        provider="test", checkpoint="rgb", revision="1", weights_sha256="0" * 64,
+        preprocessing_signature="rgb", dimension=3,
+    )
+    vector = Embedding.from_values(model, "image", [0, 1, 1])
+    db.execute("""
+        INSERT INTO models(id, provider, checkpoint, revision, weights_sha256,
+                           preprocessing_signature, dimension, supports_text, dtype, normalization)
+        VALUES (:id, :provider, :checkpoint, :revision, :weights_sha256,
+                :preprocessing_signature, :dimension, :supports_text, :dtype, :normalization)
+    """, {"id": model.id, **asdict(model)})
+    db.execute("""
+        INSERT INTO jobs(id, asset_id, model_id, state, attempt, updated_at)
+        VALUES (?, ?, ?, 'completed', 1, ?)
+    """, (str(uuid4()), str(asset_id), model.id, timestamp))
+    db.execute("""
+        INSERT INTO embeddings(asset_id, model_id, dimension, vector, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+    """, (str(asset_id), model.id, model.dimension, vector.data, timestamp))
+    return vector
+
+
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6])
 def test_upgrade_preserves_imported_image_and_backup(
     legacy_library: Library, tmp_path: Path, version: int
 ) -> None:
@@ -174,9 +210,15 @@ def test_upgrade_preserves_imported_image_and_backup(
 
         if version >= 5:
             database._migrate_4_to_5(db)
+        if version >= 6:
+            database._migrate_5_to_6(db)
+            vector = seed_v6_vector(db, asset_id, timestamp)
 
     library = LibraryService().open(root)
-    assert_schema(root / "library.db", library, 6)
+    assert_schema(root / "library.db", library, 7)
+    assert PaletteService(library).counts() == (0, 1)
+    if version >= 6:
+        assert EmbeddingService(library).get(asset_id, vector.model) == vector
     (backup,) = (root / "backups").glob(f"library-v{version}-*.db")
     assert_schema(backup, library, version)
     with database.transaction(backup, write=False) as db:

@@ -71,7 +71,6 @@ M1-02 至 M1-05 的新库按顺序执行 `0 → 1 → 2`。打开旧库时，先
 | --- | --- | --- |
 | tag_groups | id PK, name | 0.2 |
 | tags | 后续可扩展 group_id、color | 待定 |
-| colors | asset_id FK, rank, lab_l, lab_a, lab_b, hex, weight | 0.4 |
 | smart_folders | id PK, name, rule_json, rule_version | 0.5 |
 | boards | id PK, name, updated_at | 0.5 |
 | board_items | id PK, board_id FK, asset_id FK, x, y, scale, rotation, z_order | 0.5 |
@@ -86,6 +85,8 @@ erDiagram
   FOLDERS ||--o{ ASSET_FOLDERS : contains
   FOLDERS o|--o{ FOLDERS : parent
   ASSETS ||--o{ ASSET_TAGS : tagged
+  ASSETS ||--o| PALETTES : analyzed
+  PALETTES ||--o{ COLORS : contains
   TAGS ||--o{ ASSET_TAGS : labels
   TAG_GROUPS o|--o{ TAGS : groups
   ASSETS ||--o{ JOBS : schedules
@@ -154,7 +155,7 @@ erDiagram
 2. 新事务核对指纹及删除时间，删除确认记录、对应导入日志及资产行。级联移除该资产的标签与文件夹关系，保留词表和文件夹。两档缓存只尝试清理标识匹配的 PNG，无法识别或清理时允许残留。
 3. 中断后开库时若原图仍在，撤销待办并保留软删除状态。仅在摘要目录完好且原图已不存在时补完数据库清理。缺失父目录、异常链接或不匹配的记录会阻止核对，保留记录供检查。没有待办的缺失原图不会自动清理。开库时不会再次删除原图。
 
-## 8. M3-02 模型、任务与向量（当前数据库版本 6）
+## 8. M3-02 模型、任务与向量（数据库版本 6）
 
 `5 → 6` 创建三张空表、两个查询索引和一个回收站触发器。第 1 至 5 版库升级前按原始版本备份一次，再在同一事务中完成剩余迁移。新库直接执行完整迁移链。`library.json` 格式仍为 1。升级时不会加载模型，也不会为旧素材批量创建任务。
 
@@ -186,7 +187,21 @@ erDiagram
 
 仍使用第 6 版。普通更新只处理排队和未索引项。单独的重试查询按模型读取可见的失败和取消任务，跳过已启动三次的记录，再按快照逐项复核与重排。同一轮不会反复尝试同一失败项。停止本轮时保留已完成任务，未开始的任务保持原状态。展示结果时用一条参数化查询批量读取可见素材，略过刚移入回收站的命中项。
 
-## 11. 后续规划
+## 11. M4-01 色板与主色（当前数据库版本 7）
+
+`6 → 7` 新增两张空表。新库运行完整迁移链。打开第 1 至 6 版库时先按原版本保存一份数据库备份，再在同一事务中执行剩余迁移。失败时回滚，`library.json` 格式仍为 1。升级保留原图、元数据、回收站、模型、任务与向量，不触发提色。
+
+| 表 | 字段和约束 |
+| --- | --- |
+| `palettes` | `asset_id` 为主键并引用 `assets.id`。`color_count` 为 0–5 的整数。缺行表示待处理，0 表示处理完成但无可见颜色 |
+| `colors` | `asset_id` 引用 `palettes.asset_id`，与 1–5 的整数 `rank` 构成主键。`hex` 为大写 `#RRGGBB`，同素材不能重复。`lab_l` 为 0–100，`lab_a`、`lab_b` 为 −128 到 128。`weight` 大于 0 且不超过 1 |
+
+1. 两层外键均采用 `ON DELETE CASCADE`。色板读取与发布仅接受已完成导入且未删除的素材。移入回收站保留记录，恢复后即可复用。永久删除清理两表关联。
+2. [仓储](../src/iris/infrastructure/database/colors.py)在同一写事务中复核素材可见性、替换色板记录并依次写入主色。任一步失败回滚，保留原有记录。读取时检查行数、连续排名、色值与 Lab 一致、权重非增以及非空色板权重合计约为 1。
+3. 色板是由不可变原图派生的缓存。成功写入即代表完成，取消或崩溃后没有提交的首次提取仍在待处理范围内。整库补齐以缺少 `palettes` 记录为准。单选时如发现损坏的主色记录，从校验通过的原图重建。
+4. [共享查询条件](../src/iris/infrastructure/database/search.py)用 `EXISTS` 限定当前素材。容差为 0 时精确比对色值，其他情况比较三维 Lab 距离平方与容差平方，含边界。参数绑定，普通计数、翻页和语义检索使用同一条件。多种主色命中只返回一次，原有排序保持不变。
+
+## 12. 后续规划
 
 参考板中的已删除资产需明确占位或提示。近似重复检测不得自动删除。
 

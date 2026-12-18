@@ -22,7 +22,7 @@ from iris.domain.library import Library
 from iris.domain.trash import PurgeRecovery
 from iris.services import (
     FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
-    MetadataPatch, MetadataSelection, MetadataService, TrashService,
+    MetadataPatch, MetadataSelection, MetadataService, PaletteService, TrashService,
 )
 from iris.ui.ai_bar import AIBar
 from iris.ui.asset_model import AssetModel
@@ -40,6 +40,22 @@ def _navigation(library: Library) -> tuple[tuple[Folder, ...], tuple[str, ...]]:
     return FolderService(library).list_folders(), MetadataService(library).list_tags()
 
 
+def _extract_palettes(
+    library: Library, stop: Event, progress: Callable[[int, int], None],
+) -> tuple[int, list[str]]:
+    service = PaletteService(library)
+    ready, total = service.counts()
+    failures = []
+    completed = 0
+    for i, result in enumerate(service.index_pending(cancel=stop), 1):
+        if result.error:
+            failures.append(f"{result.name}    {result.error}")
+        else:
+            completed += 1
+        progress(i, total - ready)
+    return completed, failures
+
+
 def _open(
     path: Path, create: bool
 ) -> tuple[Library, list[ImportResult], PurgeRecovery, tuple[Folder, ...], tuple[str, ...]]:
@@ -54,6 +70,7 @@ def _open(
 
 class MainWindow(QMainWindow):
     progress = Signal(object)
+    palette_progress = Signal(int, int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -66,6 +83,7 @@ class MainWindow(QMainWindow):
         self.tasks = Tasks(self)
         self.tasks.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self.progress.connect(self._progress, Qt.ConnectionType.QueuedConnection)
+        self.palette_progress.connect(self._palette_progress, Qt.ConnectionType.QueuedConnection)
         self._stop = Event()
         self._busy = False
         self._closing = False
@@ -112,6 +130,8 @@ class MainWindow(QMainWindow):
         self.header.sort_changed.connect(self.reload)
         self.header.reload.clicked.connect(self.refresh)
         self.search.changed.connect(lambda defer: self.reload(defer=defer))
+        self.search.palette_button.toggled.connect(self._toggle_colors)
+        self.search.colors.index.clicked.connect(self._index_palettes)
         self.search.ai.toggled.connect(self._toggle_ai)
         self.ai.searching.connect(self._searching)
         self.ai.results.connect(self._ranked)
@@ -131,7 +151,7 @@ class MainWindow(QMainWindow):
         self.grid.selectionModel().selectionChanged.connect(self._count)
         self.grid.preview.connect(self.preview.show_row)
         self.footer.zoom.valueChanged.connect(self.grid.set_width)
-        self.footer.cancel.clicked.connect(self.cancel_import)
+        self.footer.cancel.clicked.connect(self.cancel_batch)
         self.footer.detail.clicked.connect(self._show_details)
         self.model.page_loaded.connect(self._page_loaded)
         self.model.modelAboutToBeReset.connect(self.preview.reject)
@@ -161,6 +181,35 @@ class MainWindow(QMainWindow):
 
     def _selected_ids(self) -> tuple[UUID, ...]:
         return tuple(self.model.asset(index.row()).id for index in self.grid.selectedIndexes())
+
+    def _toggle_colors(self, enabled: bool) -> None:
+        colors = self.search.colors
+        if enabled and self.model.library and not self.folders.in_trash:
+            ids = self._selected_ids()
+            colors.activate(self.model.library, ids[0] if len(ids) == 1 else None)
+        else:
+            active = colors.query() is not None
+            colors.dismiss()
+            if active:
+                self.reload()
+
+    def _index_palettes(self) -> None:
+        if self._busy or not self.model.library or self.model.trashed:
+            return
+        self._set_busy(True, batch=True)
+        self.grid.setEnabled(False)
+        self._stop = Event()
+        self._notice("正在准备提取全库色板…")
+        self.tasks.start("palettes", partial(
+            _extract_palettes, self.model.library, self._stop, self.palette_progress.emit,
+        ))
+
+    @Slot(int, int)
+    def _palette_progress(self, processed: int, total: int) -> None:
+        self.footer.progress.setRange(0, total)
+        self.footer.progress.setValue(processed)
+        if not self._stop.is_set():
+            self.footer.message.setText(f"正在提取色板  {processed} / {total}")
 
     def _toggle_ai(self, enabled: bool) -> None:
         if enabled and self.model.library and not self.folders.in_trash:
@@ -296,16 +345,16 @@ class MainWindow(QMainWindow):
         if path:
             self.open_library(Path(path), create=create)
 
-    def _set_busy(self, busy: bool, importing: bool = False) -> None:
+    def _set_busy(self, busy: bool, batch: bool = False) -> None:
         self._busy = busy
-        # New imports can shift offsets. Resume paging with a fresh list after the batch.
-        self.model.paging_paused = importing
+        # Imports and new palette matches can shift offsets while paging.
+        self.model.paging_paused = batch
         self.header.setEnabled(not busy)
         self.search.setEnabled(not busy)
         self.ai.setEnabled(not busy)
         self.folders.setEnabled(not busy)
         self.empty.setEnabled(not busy)
-        self.footer.busy(importing)
+        self.footer.busy(batch)
         if busy:
             self.footer.detail.hide()
             self.footer.show()
@@ -324,7 +373,9 @@ class MainWindow(QMainWindow):
             if self.folders.in_trash != self.model.trashed:
                 self.search.reset(notify=False)
             self.search.ai.setVisible(not self.folders.in_trash)
+            self.search.palette_button.setVisible(not self.folders.in_trash)
             if self.folders.in_trash:
+                self.search.palette_button.setChecked(False)
                 self._hide_ai()
             if self.ai.source is not None:
                 self.ai.repeat(defer=defer)
@@ -352,6 +403,8 @@ class MainWindow(QMainWindow):
                     self.empty.primary.setText("返回普通列表")
                 elif self.model.query.active:
                     self.empty.set_empty_query()
+                    if self.model.query.color:
+                        self.empty.subtitle.setText("请先提取全库色板，或调大颜色容差后再试。")
                 elif self.model.trashed:
                     self.empty.set_empty_trash()
                 elif self.model.folder_id:
@@ -376,7 +429,9 @@ class MainWindow(QMainWindow):
     def _count(self) -> None:
         indexes = self.grid.selectionModel().selectedIndexes()
         selected = len(indexes)
-        self.ai.selection(self.model.asset(indexes[0].row()) if selected == 1 else None)
+        asset = self.model.asset(indexes[0].row()) if selected == 1 else None
+        self.ai.selection(asset)
+        self.search.colors.selection(asset.id if asset else None)
         self.folders.selection_count = selected
         self.folders.update_actions()
         label = "找到" if self.model.query.active else "共"
@@ -420,7 +475,7 @@ class MainWindow(QMainWindow):
     def import_paths(self, paths: list[str | Path]) -> None:
         if self._busy or not self.model.library or not paths:
             return
-        self._set_busy(True, importing=True)
+        self._set_busy(True, batch=True)
         self._stop = Event()
         self.footer.message.setText("正在扫描文件…")
         self.tasks.start("import", partial(
@@ -428,7 +483,7 @@ class MainWindow(QMainWindow):
             on_progress=self.progress.emit, cancel=self._stop,
         ))
 
-    def cancel_import(self) -> None:
+    def cancel_batch(self) -> None:
         self._stop.set()
         self.footer.cancel.setEnabled(False)
         self.footer.message.setText("正在取消…")
@@ -462,6 +517,24 @@ class MainWindow(QMainWindow):
                 self.refresh(reload=self.model.query.active or self.model.order == "rating")
             return
         self._set_busy(False)
+        if key == "palettes":
+            self.grid.setEnabled(True)
+            if isinstance(result, tuple):
+                completed, failures = result
+                prefix = "已停止    " if self._stop.is_set() else ""
+                message = f"{prefix}新提取色板 {completed} 张"
+                if failures:
+                    message += f"    失败 {len(failures)} 张，修复后可再次提取"
+                self._notice(message, "\n".join(failures))
+            else:
+                self._notice(error)
+            self.search.colors.refresh()
+            # Resume a deferred first page or a failed AI search cleared during the batch.
+            if self.search.query().color or (
+                self.stack.currentWidget() is self.loading and self.ai.source is None
+            ):
+                self.reload()
+            return
         if isinstance(key, tuple) and key[0] == "trash":
             self.grid.setEnabled(True)
             self._notice(error or f"{key[1]} {result} 张")
@@ -480,6 +553,7 @@ class MainWindow(QMainWindow):
                 self.folders.populate(folders)
                 self.search.set_tags(tags)
                 self.ai.refresh()
+                self.search.colors.refresh()
                 if (
                     key[1] or self.folders.folder_id != self.model.folder_id
                     or self.search.query() != self.model.query
@@ -490,6 +564,8 @@ class MainWindow(QMainWindow):
             self.setWindowTitle(f"{library.name}  ·  Iris")
             self.header.set_library(library.name)
             self.search.reset(notify=False)
+            self.search.palette_button.setChecked(False)
+            self.search.palette_button.show()
             self.search.set_tags(tags)
             self.search.show()
             self.search.ai.show()
@@ -505,6 +581,7 @@ class MainWindow(QMainWindow):
             self.ai.clear_search()
             self.ai.refresh()
             self.search.reset(notify=False)
+            self.search.colors.refresh()
             self.folders.show_all()
 
     def _report(
@@ -546,7 +623,7 @@ class MainWindow(QMainWindow):
 
     def _show_details(self) -> None:
         dialog = QDialog(self)
-        dialog.setWindowTitle("导入详情")
+        dialog.setWindowTitle("任务详情")
         dialog.resize(520, 320)
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(self.footer.message.text()))
@@ -569,6 +646,7 @@ class MainWindow(QMainWindow):
             self._closing = True
             self._busy = True
             self._stop.set()
+            self.search.colors.dismiss()
             self._hide_ai()
             self.ai.tasks.shutdown()
             self.model.stop_pending_read()
@@ -576,7 +654,7 @@ class MainWindow(QMainWindow):
             self.loading.setText("正在结束后台任务…")
             self.stack.setCurrentWidget(self.loading)
             self.centralWidget().setEnabled(False)
-        pools = (self.tasks.pool, self.model.tasks.pool, self.preview.tasks.pool)
+        pools = (self.tasks.pool, self.model.tasks.pool, self.preview.tasks.pool, self.search.colors.tasks.pool)
         for pool in pools:
             pool.clear()
         if not self.ai.tasks.idle() or any(pool.activeThreadCount() for pool in pools):

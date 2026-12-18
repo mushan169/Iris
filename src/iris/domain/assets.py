@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from typing import Literal, Protocol
 from uuid import UUID
 
+from iris.domain.colors import ColorFilter
 from iris.domain.library import LibraryError
 
 SUPPORTED_FORMATS = ("JPEG", "PNG", "WEBP", "BMP")
@@ -64,7 +65,7 @@ SearchField = Literal["all", "name", "tag", "author", "note", "source_url"]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AssetQuery:
-    """One literal phrase plus optional exact filters, combined by intersection."""
+    """One literal phrase and optional filters, combined by intersection."""
 
     text: str = ""
     field: SearchField = "all"
@@ -72,6 +73,7 @@ class AssetQuery:
     rating: int | None = None
     format: str | None = None
     orientation: Literal["landscape", "portrait", "square"] | None = None
+    color: ColorFilter | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str) or "\x00" in self.text:
@@ -88,11 +90,13 @@ class AssetQuery:
             raise ValueError("无效的图片格式。")
         if self.orientation not in (None, "landscape", "portrait", "square"):
             raise ValueError("无效的图片方向。")
+        if self.color is not None and not isinstance(self.color, ColorFilter):
+            raise ValueError("无效的颜色筛选条件。")
 
     @property
     def active(self) -> bool:
         return self.rating is not None or bool(
-            self.text.strip() or self.tag or self.format or self.orientation
+            self.text.strip() or self.tag or self.format or self.orientation or self.color
         )
 
 

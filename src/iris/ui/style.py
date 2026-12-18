@@ -12,6 +12,14 @@ QMainWindow, QDialog, QWidget#canvas, QListView { background: #17181d; }
 QWidget { color: #f3f3f7; font-family: "Microsoft YaHei UI"; font-size: 13px; }
 QWidget#header { background: #202126; border-bottom: 1px solid #303138; }
 QWidget#search { background: #1e1f25; border-bottom: 1px solid #303138; }
+QWidget#colorBar { background: #23242b; border-top: 1px solid #303138; }
+QWidget#colorBar QPushButton { min-height: 30px; padding: 0 8px; }
+QWidget#colorBar QPushButton#swatch { padding: 0 3px; font-size: 12px; }
+QWidget#colorBar QPushButton#swatch:hover { border-color: #b9a7ff; background: #424452; }
+QWidget#colorBar QLabel { color: #bfc0d0; font-size: 12px; }
+QColorDialog QSpinBox, QColorDialog QSpinBox QLineEdit { background: #303139; color: #f3f3f7; }
+QPushButton#colorSwitch { padding: 0 8px; }
+QPushButton#colorSwitch:checked { color: #e5ddff; background: #463d63; border-color: #9986df; }
 QWidget#aiBar { background: #22212c; border-bottom: 1px solid #413a56; }
 QPushButton#aiSwitch { color: #d9cfff; background: #302c40; border-color: #49415e; padding: 0 10px; }
 QPushButton#aiSwitch:checked, QPushButton#aiSwitch:hover { background: #463d63; border-color: #9986df; }
@@ -119,6 +127,18 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
                 p.setBrush(QColor.fromHsv(248 + i * 4, 118 - i * 9, 255))
                 p.drawEllipse(QRectF(-2.6, -11.4, 5.2, 8.2))
                 p.rotate(360 / 7)
+        elif name == "palette":
+            p.setPen(Qt.PenStyle.NoPen)
+            for x, y, shade in [(12, 7, "#ffc180"), (7, 16, "#65d9c9"), (17, 16, "#bb9aff")]:
+                p.setBrush(QColor(shade))
+                p.drawEllipse(QPointF(x, y), 4.8, 4.8)
+        elif name == "swatch":
+            p.setPen(QPen(QColor(255, 255, 255, 52), 1))
+            p.setBrush(QColor(color))
+            p.drawRoundedRect(QRectF(1, 1, 22, 22), 5, 5)
+        elif name == "close":
+            _line(p, (6, 6), (18, 18))
+            _line(p, (6, 18), (18, 6))
         elif name == "spark":
             _line(p, (10, 4), (12, 10), (19, 13), (12, 15), (10, 22),
                   (8, 15), (2, 13), (8, 10), (10, 4))

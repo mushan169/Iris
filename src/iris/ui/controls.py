@@ -1,7 +1,7 @@
 """Browser toolbar, empty states, and import status."""
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import QAction, QColor, QPainter, QPaintEvent, QPen, QResizeEvent
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
@@ -104,13 +104,13 @@ class EmptyState(QWidget):
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
         layout.addStretch(4)
-        art = QLabel()
-        art.setPixmap(illustration())
+        self.art = QLabel()
+        self.art.setPixmap(illustration())
         self.title = QLabel()
         self.title.setObjectName("title")
         self.subtitle = QLabel()
         self.subtitle.setObjectName("muted")
-        for item in (art, self.title, self.subtitle):
+        for item in (self.art, self.title, self.subtitle):
             layout.addWidget(item, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addSpacing(11)
         actions = QHBoxLayout()
@@ -124,6 +124,10 @@ class EmptyState(QWidget):
         actions.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(6)
         self.set_library(False)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.art.setVisible(event.size().height() >= 320)
 
     def set_library(self, opened: bool) -> None:
         self.secondary.show()
