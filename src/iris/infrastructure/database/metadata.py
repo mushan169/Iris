@@ -35,6 +35,23 @@ def _tag_id(db: sqlite3.Connection, name: str, *, create: bool) -> str | None:
 
 
 class SQLiteMetadataRepository(LibraryRepository):
+    def add_suggested_tags(self, asset_id: UUID, names: tuple[str, ...]) -> int:
+        with self._connect(write=True) as db:
+            key = str(asset_id)
+            if db.execute("""
+                SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL
+            """, (key,)).fetchone() is None:
+                raise LibraryError("这张素材已不可用，请关闭建议并刷新。")
+            added = 0
+            for name in names:
+                tag_id = _tag_id(db, name, create=True)
+                # A concurrent manual addition owns its original source and spelling.
+                added += db.execute("""
+                    INSERT INTO asset_tags(asset_id, tag_id, source) VALUES (?, ?, 'ai_confirmed')
+                    ON CONFLICT(asset_id, tag_id) DO NOTHING
+                """, (key, tag_id)).rowcount
+            return added
+
     def list_tags(self) -> tuple[str, ...]:
         with self._connect() as db:
             return tuple(row[0] for row in db.execute("SELECT name FROM tags ORDER BY name_key"))

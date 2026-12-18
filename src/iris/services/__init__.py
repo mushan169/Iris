@@ -14,6 +14,7 @@ from iris.services.imports import ImportProgress, ImportReport, ImportResult, Im
 from iris.services.library import LibraryService
 from iris.services.metadata import MetadataService
 from iris.services.search import SearchService
+from iris.services.suggestions import TagSuggestion, TagSuggestionService
 from iris.services.trash import TrashService
 
 __all__ = [
@@ -45,5 +46,7 @@ __all__ = [
     "PaletteService",
     "SearchHit",
     "SearchService",
+    "TagSuggestion",
+    "TagSuggestionService",
     "TrashService",
 ]

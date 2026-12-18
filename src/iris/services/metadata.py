@@ -25,6 +25,19 @@ class MetadataService:
     def read(self, asset_ids: Iterable[UUID]) -> MetadataSelection:
         return self._repository.read(_selection(asset_ids))
 
+    def add_suggested_tags(
+        self, asset_id: UUID, names: tuple[str, ...], *, confirmed: bool = False,
+    ) -> int:
+        """Append only a user's confirmed selection from the controlled vocabulary."""
+        from iris.ai.tag_prompts import TAG_NAMES
+
+        if confirmed is not True or not isinstance(asset_id, UUID):
+            raise LibraryError("请选择一张素材并确认要添加的标签。")
+        selected = MetadataPatch(add_tags=names).validated().add_tags
+        if not selected or any(name not in TAG_NAMES for name in selected):
+            raise LibraryError("请从建议词表中选择要添加的标签。")
+        return self._repository.add_suggested_tags(asset_id, selected)
+
     def update(self, asset_ids: Iterable[UUID], patch: MetadataPatch) -> int:
         """Return the number of distinct assets processed, including unchanged values."""
         ids = _selection(asset_ids)

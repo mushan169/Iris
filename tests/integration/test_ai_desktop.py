@@ -16,7 +16,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 from iris.domain.library import Library, LibraryError
 from iris.services import (
     AssetQuery, AssetService, EmbeddingProgress, FolderService, ImportService, LibraryService,
-    PaletteResult, PaletteService, SearchHit, TrashService,
+    MetadataPatch, MetadataService, PaletteResult, PaletteService, SearchHit, TagSuggestion,
+    TrashService,
 )
 from iris.services.ai import AISession, AISettings, DeviceUnavailableError
 from iris.ui.main_window import MainWindow
@@ -39,6 +40,10 @@ class FakeSession:
     def __init__(self) -> None:
         self.workers: list[int] = []
         self.queries: list[tuple[AISettings, str | UUID | Path, AssetQuery, UUID | None]] = []
+        self.tag_requests: list[tuple[AISettings, UUID, Event | None]] = []
+        self.suggestions: tuple[TagSuggestion, ...] = (
+            TagSuggestion("帆船", 0.42), TagSuggestion("日落", 0.31),
+        )
         self.progress = EmbeddingProgress(completed=3)
         self.error: LibraryError | None = None
         self.started, self.release = Event(), Event()
@@ -66,6 +71,18 @@ class FakeSession:
             for i, asset in enumerate(page.items) if asset.id != source
         )[:top_k]
 
+    def suggest_tags(
+        self, library: Library, settings: AISettings, asset_id: UUID, *, cancel: Event | None = None,
+    ) -> tuple[TagSuggestion, ...]:
+        self.workers.append(get_ident())
+        self.tag_requests.append((settings, asset_id, cancel))
+        self.started.set()
+        # Simulate an in-flight model call that still returns after cancellation.
+        assert self.release.wait(10)
+        if self.error:
+            raise self.error
+        return self.suggestions
+
 
 @pytest.fixture(scope="module")
 def app() -> QApplication:
@@ -79,6 +96,7 @@ def session(monkeypatch: pytest.MonkeyPatch) -> FakeSession:
     fake = FakeSession()
     monkeypatch.setattr(AISession, "status", fake.status)
     monkeypatch.setattr(AISession, "search", fake.search)
+    monkeypatch.setattr(AISession, "suggest_tags", fake.suggest_tags)
     return fake
 
 
@@ -219,11 +237,145 @@ def test_missing_model_preserves_keyword_search(window: MainWindow, session: Fak
     window.search.ai.click()
     wait_for(lambda: "缺少本地模型" in window.ai.status.text())
     window.ai.text.setText("测试")
+    window.grid.setCurrentIndex(window.model.index(0))
+    assert not window.ai.suggest.isEnabled()
     assert not window.ai.submit.isEnabled() and not window.ai.index.isEnabled()
     window.search.text.setText("配色")
     wait_for(lambda: window.model.rowCount() == 1)
     assert window.model.asset(0).image.name == "配色.png"
     assert not window.model.ranked and not session.queries
+
+
+def test_unindexed_tag_suggestions_require_one_asset_and_confirmation(
+    window: MainWindow, session: FakeSession,
+) -> None:
+    session.progress = EmbeddingProgress(unindexed=3)
+    ai, model = window.ai, window.model
+    service = MetadataService(model.library)
+    asset_id = model.asset(1).id
+    before = service.read([asset_id])
+    window.search.ai.click()
+    wait_for(ai.index.isEnabled)
+    assert not ai.suggest.isEnabled()
+    window.grid.selectAll()
+    assert not ai.suggest.isEnabled()
+    window.grid.clearSelection()
+    window.grid.setCurrentIndex(model.index(1))
+    wait_for(ai.suggest.isEnabled)
+    assert not ai.similar.isEnabled()
+    ai.suggest.click()
+    wait_for(lambda: window.tag_dialog is not None)
+    dialog = window.tag_dialog
+    assert dialog is not None and dialog.asset_id == session.tag_requests[-1][1] == asset_id
+    assert get_ident() not in session.workers
+    assert tuple(dialog.choices) == ("帆船", "日落")
+    assert not any(choice.isChecked() for choice in dialog.choices.values())
+    assert not dialog.save.isEnabled()
+    dialog.choices["日落"].click()
+    assert dialog.save.isEnabled()
+    assert service.read([asset_id]) == before
+    dialog.cancel.click()
+    wait_for(lambda: window.tag_dialog is None and not window._busy)
+    assert service.read([asset_id]) == before
+
+
+def test_tag_save_retry_appends_only_confirmed_tags_and_refreshes_filters(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ai, model = window.ai, window.model
+    selected = model.asset(0).id
+    service = MetadataService(model.library)
+    service.update([selected], MetadataPatch(add_tags=("手动",), rating=4, note="保留"))
+    original = MetadataService.add_suggested_tags
+    attempts: list[tuple[UUID, tuple[str, ...], bool, int]] = []
+
+    def fail_once(
+        self: MetadataService, asset_id: UUID, names: tuple[str, ...], *, confirmed: bool = False,
+    ) -> int:
+        attempts.append((asset_id, names, confirmed, get_ident()))
+        if len(attempts) == 1:
+            raise LibraryError("模拟写入失败")
+        return original(self, asset_id, names, confirmed=confirmed)
+
+    monkeypatch.setattr(MetadataService, "add_suggested_tags", fail_once)
+    window.grid.setCurrentIndex(model.index(0))
+    window.search.ai.click()
+    wait_for(ai.suggest.isEnabled)
+    ai.suggest.click()
+    wait_for(lambda: window.tag_dialog is not None)
+    dialog = window.tag_dialog
+    assert dialog is not None
+    dialog.choices["帆船"].click()
+    dialog.save.click()
+    wait_for(dialog.error.isVisible)
+    assert "模拟写入失败" in dialog.error.text()
+    assert dialog.choices["帆船"].isChecked() and dialog.save.isEnabled()
+    assert service.read([selected]).tags == ("手动",)
+    service.update([selected], MetadataPatch(add_tags=("其他窗口",)))
+    dialog.save.click()
+    tag = window.search.tag
+    wait_for(lambda: window.tag_dialog is None and tag.findData("帆船") > 0)
+    assert len(attempts) == 2
+    for asset_id, names, confirmed, worker in attempts:
+        assert (asset_id, names, confirmed) == (selected, ("帆船",), True)
+        assert worker != get_ident()
+    saved = service.read([selected])
+    assert set(saved.tags) == {"手动", "其他窗口", "帆船"}
+    assert (saved.rating, saved.note) == (4, "保留")
+    tag.setCurrentIndex(tag.findData("帆船"))
+    wait_for(lambda: model.rowCount() == 1)
+    assert model.asset(0).id == selected
+
+
+@pytest.mark.parametrize("action", ["cancel", "selection", "switch", "duplicates"])
+def test_discard_late_tag_suggestions(
+    window: MainWindow, session: FakeSession, tmp_path: Path, action: str,
+) -> None:
+    session.release.clear()
+    ai, model = window.ai, window.model
+    library = model.library
+    window.grid.setCurrentIndex(model.index(0))
+    window.search.ai.click()
+    wait_for(ai.suggest.isEnabled)
+    ai.suggest.click()
+    wait_for(session.started.is_set)
+    if action == "cancel":
+        ai.cancel.click()
+    elif action == "selection":
+        window.grid.setCurrentIndex(model.index(1))
+    elif action == "duplicates":
+        window.header.duplicates.click()
+        assert window.duplicates is not None
+        assert "已取消标签建议" in ai.status.text()
+        window.duplicates.reject()
+    else:
+        window.open_library(tmp_path / "新库", create=True)
+        wait_for(lambda: model.library.root == tmp_path / "新库")
+    stop = session.tag_requests[-1][2]
+    assert stop is not None and stop.is_set()
+    session.release.set()
+    wait_for(ai.tasks.idle)
+    QApplication.processEvents()
+    assert window.tag_dialog is None and not MetadataService(library).list_tags()
+
+
+def test_tag_oom_cpu_retry_with_no_new_tags(window: MainWindow, session: FakeSession) -> None:
+    ai = window.ai
+    window.grid.setCurrentIndex(window.model.index(0))
+    window.search.ai.click()
+    wait_for(ai.suggest.isEnabled)
+    session.error = DeviceUnavailableError("显存不足")
+    ai.suggest.click()
+    wait_for(ai.cpu.isVisible)
+    assert window.tag_dialog is None and "显存不足" in ai.status.text()
+    session.error = None
+    session.suggestions = ()
+    ai.cpu.click()
+    wait_for(ai.suggest.isEnabled)
+    ai.suggest.click()
+    wait_for(lambda: "没有新的可选标签" in ai.status.text())
+    assert session.tag_requests[-1][0].device == "cpu"
+    assert window.tag_dialog is None and not MetadataService(window.model.library).list_tags()
 
 
 def test_switch_model_during_status_check_discards_old_coverage(

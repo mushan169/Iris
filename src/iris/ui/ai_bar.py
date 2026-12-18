@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from iris.domain.assets import Asset, AssetQuery
 from iris.domain.library import Library
-from iris.services import AssetService, EmbeddingProgress
+from iris.services import AssetService, EmbeddingProgress, ImageService, Raster, TagSuggestion
 from iris.services.ai import AISession, AISettings, DeviceUnavailableError
 from iris.ui.controls import button
 from iris.ui.search import Choice
@@ -28,6 +28,8 @@ class _Result:
     progress: EmbeddingProgress
     device: str
     ranking: tuple[tuple[Asset, float], ...] = ()
+    suggestions: tuple[TagSuggestion, ...] = ()
+    thumbnail: Raster | None = None
 
 
 def _work(
@@ -43,6 +45,15 @@ def _work(
                 library, settings, retry=action == "retry", cancel=stop, on_progress=report,
             )
             return _Result(progress, session.active_device)
+        if action == "suggest" and isinstance(source, UUID):
+            tags = session.suggest_tags(library, settings, source, cancel=stop)
+            if stop.is_set():
+                return None
+            image = ImageService(library).thumbnail(source, "medium") if tags else None
+            return _Result(
+                session.status(library, settings), session.active_device,
+                suggestions=tags, thumbnail=image,
+            )
         ranking = ()
         if action == "search" and source is not None:
             hits = session.search(
@@ -62,6 +73,7 @@ def _work(
 class AIBar(QWidget):
     searching = Signal()
     results = Signal(object)
+    tags_ready = Signal(object, object, object)
     cleared = Signal()
     progress = Signal(object, object)
     PROMPT = "描述想找的画面，例如「夕阳下的帆船」"
@@ -100,6 +112,8 @@ class AIBar(QWidget):
         self.submit = button("语义搜索", "search", "primary")
         self.similar = button("查找相似", "image")
         self.similar.setToolTip("选中一张素材，用它查找其他相似图片")
+        self.suggest = button("标签建议", "tag")
+        self.suggest.setToolTip("单选一张图获取本地标签建议，无需预先建索引。确认后才会添加。")
         self.file = button("库外图片", "folder")
         self.file.setToolTip("选择一张参考图，不导入素材库")
         self.limit = Choice("最多返回", 90, [("前 20 张", 20), ("前 50 张", 50), ("前 100 张", 100)])
@@ -107,7 +121,7 @@ class AIBar(QWidget):
         self.clear.setObjectName("flat")
         self.clear.setToolTip("退出相似度排序，保留关键词和筛选")
         inputs.addWidget(self.text, 1)
-        for widget in (self.submit, self.similar, self.file, self.limit, self.clear):
+        for widget in (self.submit, self.similar, self.suggest, self.file, self.limit, self.clear):
             inputs.addWidget(widget)
 
         self.model = Choice("检索模型", 142, [("Chinese-CLIP", "chinese"), ("CLIP", "clip")])
@@ -135,6 +149,7 @@ class AIBar(QWidget):
         self.text.textChanged.connect(self._controls)
         self.text.textEdited.connect(self._edited)
         self.similar.clicked.connect(self._by_asset)
+        self.suggest.clicked.connect(lambda: self._start("suggest"))
         self.file.clicked.connect(self._by_file)
         self.limit.currentIndexChanged.connect(lambda: self.repeat())
         self.clear.clicked.connect(self.clear_search)
@@ -165,6 +180,8 @@ class AIBar(QWidget):
         self.tasks.start(None, self._session.close)
 
     def selection(self, selected: Asset | None) -> None:
+        if selected != self.selected:
+            self.cancel_suggestions()
         self.selected = selected
         self._controls()
 
@@ -187,12 +204,13 @@ class AIBar(QWidget):
         ready = available and counts.completed > 0
         self.submit.setEnabled(ready and bool(self.text.text().strip()))
         self.similar.setEnabled(ready and self.selected is not None)
+        self.suggest.setEnabled(available and self.selected is not None)
         self.file.setEnabled(ready)
         self.clear.setEnabled(self.source is not None or bool(self.text.text()))
         self.index.setEnabled(available and bool(counts.unindexed or counts.queued))
         self.retry.setEnabled(available and bool(counts.failed or counts.cancelled))
         self.retry.setVisible(bool(counts.failed or counts.cancelled))
-        self.cancel.setVisible(self._action in ("search", "index", "retry"))
+        self.cancel.setVisible(self._action in ("search", "index", "retry", "suggest"))
         self.cancel.setEnabled(not self._stop.is_set())
         self.index.setVisible(self._action not in ("index", "retry"))
         self.bar.setVisible(self._action in ("index", "retry"))
@@ -224,7 +242,7 @@ class AIBar(QWidget):
         if not total:
             parts.append("请先导入图片")
         elif counts.unindexed and not counts.completed and not self._action:
-            parts.append("请先更新索引")
+            parts.append("检索请先更新索引，单图可直接获取标签建议")
         self._message("   ·   ".join(filter(None, parts)))
 
     def _invalidate(self) -> None:
@@ -246,8 +264,16 @@ class AIBar(QWidget):
         self.text.clear()
         self._edited()
 
+    def cancel_suggestions(self) -> None:
+        if self._action == "suggest":
+            self._invalidate()
+            self._show_counts("已取消标签建议")
+            self._controls()
+
     def _cancel(self) -> None:
-        if self._action == "search":
+        if self._action == "suggest":
+            self.cancel_suggestions()
+        elif self._action == "search":
             self._edited()
             self._show_counts("已取消查询")
         else:
@@ -296,17 +322,23 @@ class AIBar(QWidget):
     def _start(self, action: str) -> None:
         if self._library is None:
             return
+        source = self.source
+        if action == "suggest":
+            if self.selected is None:
+                return
+            source = self.selected.id
         self._invalidate()
         self._action = action
         self.cpu.hide()
         self._controls()
         self._message({"status": "正在检查本地模型…", "search": "正在检索…",
+                       "suggest": "正在计算标签建议…",
                        "retry": "正在重试…", "index": "正在准备索引…"}[action])
         stop = self._stop
         settings = AISettings(self.model.currentData(), self.device.currentData())
         self.tasks.start(stop, partial(
             _work, self._session, self._library, settings, stop, partial(self.progress.emit, stop),
-            action, self.source, *self._filters(), self.limit.currentData(),
+            action, source, *self._filters(), self.limit.currentData(),
         ))
 
     @Slot(object, object)
@@ -327,6 +359,11 @@ class AIBar(QWidget):
             self._show_counts("已停止" if stop.is_set() else "")
             if action == "search":
                 self.results.emit(result.ranking)
+            elif action == "suggest" and self.selected is not None:
+                if result.thumbnail is not None and result.suggestions:
+                    self.tags_ready.emit(self.selected, result.suggestions, result.thumbnail)
+                else:
+                    self._show_counts("没有新的可选标签")
         else:
             if action == "status":
                 self._counts = None

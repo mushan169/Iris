@@ -22,7 +22,7 @@ from iris.domain.library import Library
 from iris.domain.trash import PurgeRecovery
 from iris.services import (
     FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
-    MetadataPatch, MetadataSelection, MetadataService, PaletteService, TrashService,
+    MetadataPatch, MetadataSelection, MetadataService, PaletteService, Raster, TagSuggestion, TrashService,
 )
 from iris.ui.ai_bar import AIBar
 from iris.ui.asset_model import AssetModel
@@ -34,6 +34,7 @@ from iris.ui.metadata import MetadataPanel
 from iris.ui.preview import Preview
 from iris.ui.search import SearchBar
 from iris.ui.style import STYLE, icon
+from iris.ui.suggestions import TagDialog
 from iris.ui.tasks import Tasks
 
 
@@ -93,6 +94,7 @@ class MainWindow(QMainWindow):
         self.preview = Preview(self, self.model)
         self.header = Header()
         self.duplicates: DuplicateDialog | None = None
+        self.tag_dialog: TagDialog | None = None
         self.search = SearchBar()
         self.footer = Footer()
         self.empty = EmptyState()
@@ -138,6 +140,7 @@ class MainWindow(QMainWindow):
         self.search.ai.toggled.connect(self._toggle_ai)
         self.ai.searching.connect(self._searching)
         self.ai.results.connect(self._ranked)
+        self.ai.tags_ready.connect(self._show_tags)
         self.ai.cleared.connect(self.reload)
         self.folders.navigate.connect(self.reload)
         self.folders.edit.connect(self._edit_folders)
@@ -206,6 +209,33 @@ class MainWindow(QMainWindow):
             self.refresh()
         elif self.stack.currentWidget() is self.loading and self.ai.source is None:
             self.reload()
+
+    def _show_tags(self, asset: Asset, tags: tuple[TagSuggestion, ...], thumbnail: Raster) -> None:
+        if self._busy or self.model.trashed or self._selected_ids() != (asset.id,):
+            return
+        self._set_busy(True)
+        self.tag_dialog = TagDialog(self, asset, tags, thumbnail, self.ai.model.currentText())
+        self.tag_dialog.requested.connect(self._add_tags)
+        self.tag_dialog.finished.connect(self._end_tags)
+        self.tag_dialog.open()
+
+    def _add_tags(self, names: tuple[str, ...]) -> None:
+        if self.tag_dialog is not None and self.model.library:
+            self.tasks.start("suggested-tags", partial(
+                MetadataService(self.model.library).add_suggested_tags,
+                self.tag_dialog.asset_id, names, confirmed=True,
+            ))
+
+    def _end_tags(self, result: int) -> None:
+        dialog = self.tag_dialog
+        if dialog is None:
+            return
+        self.tag_dialog = None
+        self._set_busy(False)
+        if result == QDialog.DialogCode.Accepted:
+            self._notice(f"已添加 {dialog.added} 个标签" if dialog.added else "所选标签已存在")
+            self.refresh(reload=self.model.query.active)
+        dialog.deleteLater()
 
     def _toggle_colors(self, enabled: bool) -> None:
         colors = self.search.colors
@@ -372,6 +402,8 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool, batch: bool = False) -> None:
         self._busy = busy
+        if busy:
+            self.ai.cancel_suggestions()
         # Imports and new palette matches can shift offsets while paging.
         self.model.paging_paused = batch
         self.header.setEnabled(not busy)
@@ -525,6 +557,15 @@ class MainWindow(QMainWindow):
     def _finished(self, key: str | tuple, result: object, error: str) -> None:
         if self._closing:
             return
+        if key == "suggested-tags" and self.tag_dialog is not None:
+            if error:
+                self.tag_dialog.setEnabled(True)
+                self.tag_dialog.error.setText(error)
+                self.tag_dialog.error.show()
+            elif isinstance(result, int):
+                self.tag_dialog.added = result
+                self.tag_dialog.accept()
+            return
         if isinstance(key, tuple) and key[0] == "metadata-read":
             if isinstance(result, MetadataSelection):
                 self.metadata.populate(result, key[1])
@@ -664,6 +705,11 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.tag_dialog is not None:
+            if not self.tag_dialog.isEnabled():
+                event.ignore()
+                return
+            self.tag_dialog.reject()
         if self.duplicates is not None:
             self.duplicates.reject()
             if self.duplicates is not None:

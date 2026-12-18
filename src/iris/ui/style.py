@@ -42,6 +42,11 @@ QWidget#fields, QWidget#metadata QScrollArea { background: #1e1f25; border: none
 QLabel#editTitle { font-size: 17px; font-weight: 600; }
 QWidget#compareCard { background: #22232a; border: 1px solid #393a43; border-radius: 10px; }
 QLabel#compareDistance { color: #d7cbff; background: #39334e; padding: 5px 10px; border-radius: 6px; }
+QLabel#suggestImage { background: #101115; border-radius: 8px; }
+QPushButton#suggestChoice { background: #24252d; border: 1px solid #41434e; padding: 0 10px;
+    min-height: 42px; text-align: left; }
+QPushButton#suggestChoice:hover, QPushButton#suggestChoice:focus { border-color: #b9a7ff; }
+QPushButton#suggestChoice:checked { background: #43395e; border-color: #b9a7ff; color: #ece6ff; }
 QLabel#editError { color: #ffb6a8; }
 QWidget#metadata QLineEdit, QWidget#metadata QPlainTextEdit {
     background: #17181d; border: 1px solid #40424c; border-radius: 6px; padding: 7px;
@@ -129,6 +134,9 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
                 p.setBrush(QColor.fromHsv(248 + i * 4, 118 - i * 9, 255))
                 p.drawEllipse(QRectF(-2.6, -11.4, 5.2, 8.2))
                 p.rotate(360 / 7)
+        elif name == "tag":
+            _line(p, (3, 3), (12, 3), (22, 13), (13, 22), (3, 12), (3, 3))
+            p.drawEllipse(QPointF(8, 8), 1.3, 1.3)
         elif name == "compare":
             p.drawRoundedRect(QRectF(8, 8, 13, 13), 2, 2)
             _line(p, (5, 16), (3, 16), (3, 3), (16, 3), (16, 5))

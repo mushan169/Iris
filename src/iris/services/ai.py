@@ -16,6 +16,7 @@ from iris.domain.embeddings import EmbeddingProgress, ModelInfo, SearchHit
 from iris.domain.library import Library, LibraryError
 from iris.services.embeddings import EmbeddingService
 from iris.services.search import SearchService
+from iris.services.suggestions import TagSuggestion, TagSuggestionService
 
 
 class DeviceUnavailableError(LibraryError):
@@ -58,10 +59,12 @@ class AISession:
         self._settings: AISettings | None = None
         self._encoder: LocalClipEncoder | None = None
         self._resources = ExitStack()
+        self._suggestions = TagSuggestionService()
         self.active_device = ""
 
     def close(self) -> None:
         self._settings = self._encoder = None
+        self._suggestions = TagSuggestionService()
         self.active_device = ""
         self._resources.close()
 
@@ -99,6 +102,18 @@ class AISession:
 
     def status(self, library: Library, settings: AISettings) -> EmbeddingProgress:
         return EmbeddingService(library).progress(self._info(settings))
+
+    def suggest_tags(
+        self, library: Library, settings: AISettings, asset_id: UUID, *, cancel: Event | None = None,
+    ) -> tuple[TagSuggestion, ...]:
+        if cancel is not None and cancel.is_set():
+            return ()
+        info = self._info(settings)
+        with self._using(settings, info) as encoder:
+            return self._suggestions.suggest(
+                library, asset_id, encoder,
+                language="zh" if settings.model == "chinese" else "en", cancel=cancel,
+            )
 
     def index(
         self, library: Library, settings: AISettings, *, retry: bool, cancel: Event,
