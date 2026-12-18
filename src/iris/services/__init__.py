@@ -5,6 +5,7 @@ from iris.domain.colors import ColorFilter, ColorSwatch
 from iris.domain.embeddings import Embedding, EmbeddingJob, EmbeddingProgress, ModelInfo, SearchHit
 from iris.domain.metadata import MetadataPatch, MetadataSelection
 from iris.services.assets import AssetService
+from iris.services.boards import Board, BoardItem, BoardService, BoardSummary
 from iris.services.colors import PaletteResult, PaletteService
 from iris.services.duplicates import DuplicatePair, DuplicateReport, DuplicateService
 from iris.services.embeddings import EmbeddingService
@@ -14,12 +15,17 @@ from iris.services.imports import ImportProgress, ImportReport, ImportResult, Im
 from iris.services.library import LibraryService
 from iris.services.metadata import MetadataService
 from iris.services.search import SearchService
+from iris.services.smart_folders import SmartFolder, SmartFolderService
 from iris.services.suggestions import TagSuggestion, TagSuggestionService
 from iris.services.trash import TrashService
 
 __all__ = [
     "AssetService",
     "AssetQuery",
+    "Board",
+    "BoardItem",
+    "BoardService",
+    "BoardSummary",
     "ColorFilter",
     "ColorSwatch",
     "DuplicatePair",
@@ -46,6 +52,8 @@ __all__ = [
     "PaletteService",
     "SearchHit",
     "SearchService",
+    "SmartFolder",
+    "SmartFolderService",
     "TagSuggestion",
     "TagSuggestionService",
     "TrashService",

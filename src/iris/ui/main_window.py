@@ -22,10 +22,12 @@ from iris.domain.library import Library
 from iris.domain.trash import PurgeRecovery
 from iris.services import (
     FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
-    MetadataPatch, MetadataSelection, MetadataService, PaletteService, Raster, TagSuggestion, TrashService,
+    MetadataPatch, MetadataSelection, MetadataService, PaletteService, Raster, SmartFolder,
+    SmartFolderService, TagSuggestion, TrashService,
 )
 from iris.ui.ai_bar import AIBar
 from iris.ui.asset_model import AssetModel
+from iris.ui.boards import BoardDialog
 from iris.ui.controls import EmptyState, Footer, Header
 from iris.ui.duplicates import DuplicateDialog
 from iris.ui.folders import FolderPanel
@@ -33,13 +35,20 @@ from iris.ui.grid import AssetGrid
 from iris.ui.metadata import MetadataPanel
 from iris.ui.preview import Preview
 from iris.ui.search import SearchBar
+from iris.ui.smart_folders import SmartDialog
 from iris.ui.style import STYLE, icon
 from iris.ui.suggestions import TagDialog
 from iris.ui.tasks import Tasks
 
 
-def _navigation(library: Library) -> tuple[tuple[Folder, ...], tuple[str, ...]]:
-    return FolderService(library).list_folders(), MetadataService(library).list_tags()
+type Navigation = tuple[tuple[Folder, ...], tuple[str, ...], tuple[SmartFolder, ...]]
+
+
+def _navigation(library: Library) -> Navigation:
+    return (
+        FolderService(library).list_folders(), MetadataService(library).list_tags(),
+        SmartFolderService(library).list_folders(),
+    )
 
 
 def _extract_palettes(
@@ -60,14 +69,14 @@ def _extract_palettes(
 
 def _open(
     path: Path, create: bool
-) -> tuple[Library, list[ImportResult], PurgeRecovery, tuple[Folder, ...], tuple[str, ...]]:
+) -> tuple[Library, list[ImportResult], PurgeRecovery, Navigation]:
     recovered: list[ImportResult] = []
     purges: list[PurgeRecovery] = []
     service = LibraryService()
     library = service.create(path) if create else service.open(
         path, on_recovery=recovered.append, on_purge_recovery=purges.append,
     )
-    return library, recovered, purges[0] if purges else PurgeRecovery(), *_navigation(library)
+    return library, recovered, purges[0] if purges else PurgeRecovery(), _navigation(library)
 
 
 class MainWindow(QMainWindow):
@@ -95,6 +104,8 @@ class MainWindow(QMainWindow):
         self.header = Header()
         self.duplicates: DuplicateDialog | None = None
         self.tag_dialog: TagDialog | None = None
+        self.smart_dialog: SmartDialog | None = None
+        self.boards: BoardDialog | None = None
         self.search = SearchBar()
         self.footer = Footer()
         self.empty = EmptyState()
@@ -142,7 +153,10 @@ class MainWindow(QMainWindow):
         self.ai.results.connect(self._ranked)
         self.ai.tags_ready.connect(self._show_tags)
         self.ai.cleared.connect(self.reload)
-        self.folders.navigate.connect(self.reload)
+        self.folders.navigate.connect(self._navigate)
+        self.folders.boards.clicked.connect(self._open_boards)
+        self.folders.smart.edit.connect(self._edit_smart)
+        self.folders.smart.opened.connect(lambda entry: self.refresh(smart_id=entry.id))
         self.folders.edit.connect(self._edit_folders)
         self.folders.edit_info.clicked.connect(self.edit_metadata)
         self.folders.move_to_trash.clicked.connect(lambda: self._trash_action("move"))
@@ -176,6 +190,8 @@ class MainWindow(QMainWindow):
     def _primary(self) -> None:
         if self.model.ranked:
             self.ai.clear_search()
+        elif (active := self.folders.smart.active) and not active.available:
+            self._edit_smart(active)
         elif self.model.query.active:
             self.search.reset()
         elif self.model.folder_id or self.model.trashed:
@@ -187,6 +203,83 @@ class MainWindow(QMainWindow):
 
     def _selected_ids(self) -> tuple[UUID, ...]:
         return tuple(self.model.asset(index.row()).id for index in self.grid.selectedIndexes())
+
+    def _open_boards(self) -> None:
+        if self._busy or self.model.trashed or not self.model.library:
+            return
+        self._set_busy(True)
+        self.boards = BoardDialog(self, self.model.library, self._selected_ids())
+        self.boards.finished.connect(self._end_boards)
+        self.boards.open()
+
+    def _end_boards(self) -> None:
+        if self.boards is not None:
+            self.boards.deleteLater()
+            self.boards = None
+            self._set_busy(False)
+            if self.stack.currentWidget() is self.loading and self.ai.source is None:
+                self.reload()
+
+    def _navigate(self) -> None:
+        if self.folders.smart.active:
+            self.folders.smart.set_active(None)
+            self.search.reset(notify=False)
+        self.reload()
+
+    def _edit_smart(self, entry: SmartFolder | None) -> None:
+        if self._busy or self.model.trashed or not self.model.library:
+            return
+        self._set_busy(True)
+        self.smart_dialog = SmartDialog(
+            self, SmartFolderService(self.model.library), self.folders.folders,
+            self.search, self.folders.folder_id, entry,
+        )
+        self.smart_dialog.requested.connect(lambda work: self.tasks.start("smart-write", work))
+        self.smart_dialog.finished.connect(self._end_smart)
+        self.smart_dialog.open()
+
+    def _end_smart(self, result: int) -> None:
+        dialog = self.smart_dialog
+        if dialog is None:
+            return
+        self.smart_dialog = None
+        dialog.deleteLater()
+        self._set_busy(False)
+        if result == QDialog.DialogCode.Accepted:
+            if dialog.saved:
+                self._notice("已保存智能文件夹")
+                self.refresh(smart_id=dialog.saved.id)
+            else:
+                self._notice("已删除智能文件夹，素材已保留")
+                self.refresh()
+        elif self.stack.currentWidget() is self.loading and self.ai.source is None:
+            self.reload()
+
+    def _sync_smart(self, entries: tuple[SmartFolder, ...], selected: UUID | None) -> None:
+        menu = self.folders.smart
+        menu.populate(entries)
+        previous = menu.active
+        if not previous and selected is None:
+            return
+        target = selected or previous.id
+        rule = next((item for item in entries if item.id == target), None)
+        if rule is None:
+            if selected:
+                self._notice("智能文件夹已删除，请重新选择。")
+            if previous and previous.id == target:
+                menu.set_active(None)
+                self.search.reset(notify=False)
+                self._hide_ai()
+        elif selected is not None or rule != previous:
+            self._hide_ai()
+            self.grid.clearSelection()
+            self.folders.clear_tree()
+            menu.set_active(rule)
+            self.search.apply_query(rule.query)
+            self.search.palette_button.setChecked(rule.query.color is not None)
+            if not rule.available:
+                self._notice("原文件夹已删除，请编辑智能文件夹的范围。")
+        self.folders.update_actions()
 
     def _find_duplicates(self) -> None:
         if self._busy or not self.model.library or self.model.trashed:
@@ -385,10 +478,10 @@ class MainWindow(QMainWindow):
             self._notice("正在更新文件夹…")
             self.tasks.start(("edit", message, reload), work)
 
-    def refresh(self, *, reload: bool = True) -> None:
+    def refresh(self, *, reload: bool = True, smart_id: UUID | None = None) -> None:
         if self.model.library and not self._busy:
             self._set_busy(True)
-            self.tasks.start(("navigation", reload), partial(_navigation, self.model.library))
+            self.tasks.start(("navigation", reload, smart_id), partial(_navigation, self.model.library))
 
     def choose_library(self, create: bool) -> None:
         if self._busy:
@@ -427,6 +520,8 @@ class MainWindow(QMainWindow):
 
     def reload(self, order: AssetOrder | None = None, *, defer: bool = False) -> None:
         if self.model.library and not self._busy:
+            if rule := self.folders.smart.active:
+                self.folders.smart.set_active(rule, modified=self.search.query() != rule.query)
             if self.folders.in_trash != self.model.trashed:
                 self.search.reset(notify=False)
             self.search.ai.setVisible(not self.folders.in_trash)
@@ -459,6 +554,11 @@ class MainWindow(QMainWindow):
                     self.empty.title.setText("没有符合条件的已索引素材")
                     self.empty.subtitle.setText("请检查筛选条件，或更新全库索引后再试。")
                     self.empty.primary.setText("返回普通列表")
+                elif (active := self.folders.smart.active) and not active.available:
+                    self.empty.set_empty_query()
+                    self.empty.title.setText("智能文件夹的范围已失效")
+                    self.empty.subtitle.setText("原文件夹已删除，请重新选择查找范围。")
+                    self.empty.primary.setText("编辑智能文件夹")
                 elif self.model.query.active:
                     self.empty.set_empty_query()
                     if self.model.query.color:
@@ -516,6 +616,10 @@ class MainWindow(QMainWindow):
     def _accept_copy(self, event: QDropEvent) -> bool:
         if not self.model.library or self._busy or not event.possibleActions() & Qt.DropAction.CopyAction:
             return False
+        if self.model.trashed or self.folders.smart.active:
+            return False
+        if self.childAt(event.position().toPoint()) in (self.folders.smart, self.folders.smart_new):
+            return False
         urls = event.mimeData().urls()
         if not urls or not all(u.isLocalFile() for u in urls):
             return False
@@ -556,6 +660,13 @@ class MainWindow(QMainWindow):
     @Slot(object, object, str)
     def _finished(self, key: str | tuple, result: object, error: str) -> None:
         if self._closing:
+            return
+        if key == "smart-write" and self.smart_dialog is not None:
+            if error:
+                self.smart_dialog.show_error(error)
+            else:
+                self.smart_dialog.saved = result if isinstance(result, SmartFolder) else None
+                self.smart_dialog.accept()
             return
         if key == "suggested-tags" and self.tag_dialog is not None:
             if error:
@@ -614,20 +725,23 @@ class MainWindow(QMainWindow):
             if key[0] == "edit":
                 _, message, reload = key
                 self._notice(f"{message} {result} 张" if isinstance(result, int) else message)
-                self.refresh(reload=reload)
+                self.refresh(reload=reload or self.folders.smart.active is not None)
             elif key[0] == "navigation" and isinstance(result, tuple):
-                folders, tags = result
+                folders, tags, smart = result
                 self.folders.populate(folders)
                 self.search.set_tags(tags)
+                previous = self.folders.smart.active
+                self._sync_smart(smart, key[2])
                 self.ai.refresh()
                 self.search.colors.refresh()
                 if (
-                    key[1] or self.folders.folder_id != self.model.folder_id
+                    key[1] or previous != self.folders.smart.active
+                    or self.folders.folder_id != self.model.folder_id
                     or self.search.query() != self.model.query
                 ):
                     self.reload()
         elif key == "library" and isinstance(result, tuple):
-            library, recovered, purges, folders, tags = result
+            library, recovered, purges, (folders, tags, smart) = result
             self.setWindowTitle(f"{library.name}  ·  Iris")
             self.header.set_library(library.name)
             self.search.reset(notify=False)
@@ -638,6 +752,7 @@ class MainWindow(QMainWindow):
             self.search.ai.show()
             self.folders.service = FolderService(library)
             self.folders.populate(folders, reset=True)
+            self.folders.smart.populate(smart)
             self.empty.set_library(True)
             self.loading.setText("正在读取素材…")
             self.stack.setCurrentWidget(self.loading)
@@ -705,6 +820,16 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.boards is not None:
+            self.boards.reject()
+            if self.boards is not None:
+                event.ignore()
+                return
+        if self.smart_dialog is not None:
+            if not self.smart_dialog.isEnabled():
+                event.ignore()
+                return
+            self.smart_dialog.reject()
         if self.tag_dialog is not None:
             if not self.tag_dialog.isEnabled():
                 event.ignore()

@@ -71,9 +71,6 @@ M1-02 至 M1-05 的新库按顺序执行 `0 → 1 → 2`。打开旧库时，先
 | --- | --- | --- |
 | tag_groups | id PK, name | 0.2 |
 | tags | 后续可扩展 group_id、color | 待定 |
-| smart_folders | id PK, name, rule_json, rule_version | 0.5 |
-| boards | id PK, name, updated_at | 0.5 |
-| board_items | id PK, board_id FK, asset_id FK, x, y, scale, rotation, z_order | 0.5 |
 
 M3-02 已采用 SQLite BLOB 按资产和模型保存向量，见第 8 节。未来的内存矩阵与磁盘索引快照可从这些数据重建。
 
@@ -94,7 +91,7 @@ erDiagram
   MODELS ||--o{ JOBS : selects
   JOBS ||--o| EMBEDDINGS : produces
   MODELS ||--o{ EMBEDDINGS : provides
-  ASSETS ||--o{ BOARD_ITEMS : referenced
+  ASSETS o|--o{ BOARD_ITEMS : referenced
   BOARDS ||--o{ BOARD_ITEMS : contains
 ```
 
@@ -202,7 +199,7 @@ erDiagram
 3. 色板是由不可变原图派生的缓存。成功写入即代表完成，取消或崩溃后没有提交的首次提取仍在待处理范围内。整库补齐以缺少 `palettes` 记录为准。单选时如发现损坏的主色记录，从校验通过的原图重建。
 4. [共享查询条件](../src/iris/infrastructure/database/search.py)用 `EXISTS` 限定当前素材。容差为 0 时精确比对色值，其他情况比较三维 Lab 距离平方与容差平方，含边界。参数绑定，普通计数、翻页和语义检索使用同一条件。多种主色命中只返回一次，原有排序保持不变。
 
-## 12. M4-02 感知指纹（当前数据库版本 8）
+## 12. M4-02 感知指纹（数据库版本 8）
 
 `7 → 8` 新增空表 `asset_hashes`。`asset_id` 为主键，外键引用 `assets.id` 并级联删除。`algorithm` 是非空版本标识，`digest` 是 8 字节 BLOB，允许不同素材拥有相同指纹。导入时的 SHA-256 唯一约束保持不变。
 
@@ -214,8 +211,20 @@ erDiagram
 
 建议及分数只在内存中展示。用户确认后，以单次事务检查素材已发布且仍可见，按 `name_key` 复用或创建 `tags`，向 `asset_tags` 追加所选关联。遇到已有的联合主键直接跳过，保留原来源。返回实际新增数。写入中途出错时连同新标签一起回滚。沿用已有列，无需迁移。
 
-## 14. 后续规划
+## 14. M5 智能文件夹与参考板（当前数据库版本 9）
 
-参考板中的已删除资产需明确占位或提示。
+[第 9 版迁移](../src/iris/infrastructure/database/library.py)新增三张表。清单版本仍为 1。第 1 至 8 版库在迁移前备份一次原数据库，全部建表及版本号更新在一笔事务中完成，失败则回滚。原有归类、标签、回收站、色板、感知指纹及向量继续保留。
+
+| 表 | 字段与约束 |
+| --- | --- |
+| [`smart_folders`](../src/iris/infrastructure/database/smart_folders.py) | `id` 为 UUID 主键，`name` 与唯一 `name_key` 标识名称。`revision` 为编辑版次，`rule_version` 为规则格式版本，`rule_json` 保存筛选条件 |
+| [`boards`](../src/iris/infrastructure/database/boards.py) | `id` 为 UUID 主键，`name` 和唯一 `name_key`，`revision` 为编辑版次，`updated_at` 保存 UTC 时间 |
+| `board_items` | `id` 为图块 UUID 主键，`board_id` 外键级联删除，`asset_id` 外键在素材永久删除时置空。中心坐标 `x,y` 各在 ±1,000,000 以内，`scale` 为 0.05–20，`rotation` 为 −360° 至 360°。`z_order` 在同一板内从 0 连续递增，至多 500 项。`board_asset` 支持按素材反查 |
+
+第 1 版的规则 JSON 只允许 `folder_id` 与 `query`。前者为普通文件夹 UUID 字符串或 `null`。后者包含 `text`、`field`、`tag`、`rating`、`orientation`、`format` 和 `color`。主色为 `null` 或含 `hex`、`tolerance` 的对象。拒绝未知版本、重复键和损坏的字段。为避免删除文件夹后查询范围扩大到全库，保留原 UUID 并在读取时标记失效。
+
+规则和参考板各自校验名称及版次。名称去首尾空白、做 NFC 规范化，由 `casefold()` 产生唯一键。首版为 1，更新成功后加 1。保存参考板时允许同一素材生成多个图块，新增图块必须指向可见素材，原有占位不得改绑。同图重新导入后有新 UUID，不会填充旧占位。软删除保留引用，恢复后可重新读取。删除板仅级联其图块。
+
+## 15. 后续规划
 
 备份暂停写入，使用 SQLite backup API 而非直接复制运行中的数据库；复制 library.json 与全部核心原图，生成清单与哈希验证。缩略图/向量索引可选择不备份，恢复后重建。恢复至新空目录，验证版本、相对路径、哈希和数据库 integrity_check，再由用户切换。实际备份建议放在另一块磁盘，不依赖库内 backups/。

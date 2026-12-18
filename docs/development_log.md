@@ -557,3 +557,30 @@ Windows 11、Python 3.12.16。起始提交 `beec5a9`，`git pull --ff-only` 确�
 - 查重最多显示差异最小的 200 对，相同素材与条件重扫会得到相同的前 200 对。查重和标签建议均需用户确认才会改变素材状态或标签。
 
 M4-01 至 M4-03 本轮验收完成。下一任务为 M5-01 动态智能文件夹，本轮未开始该项。
+
+## 2026-12-18 · M5-01 至 M5-03 · 智能文件夹与绘画参考板
+
+基于 `ecb7468`，开发前用 `git fetch origin main` 核对远端，确认 `origin/main` 已包含在本地历史中。沿用 Python 3.12、PySide6、SQLite 和现有缩略图，无新增依赖。只操作临时库与合成图。
+
+- M5-01 新增[规则服务](../src/iris/services/smart_folders.py)和[规则编辑器](benchmarks/m5-01-rule.png)。保存当前筛选和可选的普通文件夹范围，按需重新计算[匹配结果](benchmarks/m5-01.png)。失效范围要求重新选择，按版次拒绝覆盖另一窗口的更新。
+- M5-02 新增[参考板服务](../src/iris/services/boards.py)与[独立画布](benchmarks/m5-02.png)。支持多图摆放、缩放、旋转、调整层级、追加、移出、保存和重开。每板上限 500 个图块，视图缩放和平移不写库。
+- M5-03 区分[回收站和永久删除占位](benchmarks/m5-03.png)。恢复后重新打开或刷新参考板即可显示素材，永久删除保留布局且不重绑同图。三张新表及第 9 版迁移见[数据库设计](database_design.md)。
+
+**验证环境为 Windows 11、Python 3.12.16 和 Conda `iris`。**
+
+| 验证 | 实测 |
+| --- | --- |
+| `$env:QT_SCALE_FACTOR='1.5'`，`python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_smart_folders.py tests/integration/test_smart_desktop.py tests/integration/test_boards.py tests/integration/test_board_desktop.py tests/integration/test_library_migration.py tests/integration/test_library_service.py tests/integration/test_trash.py` | 最终 104 项通过，覆盖迁移、回滚、动态筛选、画布操作、保存冲突、占位和删除中断恢复 |
+| 默认缩放下 `python -X utf8 -m pytest -q -rs --tb=short -W error` | 388 项通过，1 项因已安装 PySide6 跳过。另将 `PYTHONPATH` 设为 `src` 并运行 `python -S -X utf8 -m iris`，验证缺少 Qt 时返回 1 且给出安装提示 |
+| `python -X utf8 -m compileall -q src tests`、README 的 Python 代码块及相对链接 | 编译通过，5 段示例执行成功，所查文件目标均存在 |
+| 用 `git archive --format=tar ecb7468 src` 的代码创建第 8 版临时库，四种格式各 4 张 | 第 9 版升级后，旧库 14 张表共 190 行在备份和新库中逐值一致，含 16 个指纹、16 份色板和 32 条标签关联。保存规则与 7 张图的参考板后移库，在新进程重开。移入回收站再恢复 1 张，命中数 7 → 6 → 7。原图及源图 SHA-256、清单、外键和完整性校验均通过。旧版拒绝打开新版库 |
+| 108 张合成图，限定普通文件夹、作者、标签、4 星、横图、PNG 和主色 `#884422` | 提色前 0 张，提色后按名称分页为 96 + 8，移库重开后仍为 104 张。移入回收站 13 张后为 91 张，恢复并补齐其余 4 张的元数据后为 108 张 |
+| Windows 原生 Qt 隐藏窗口及 150% 离屏窗口，18 张合成图 | 保存「四星剪影」匹配 12 张，从中取 6 张制作参考板，重开后逐图核对位置、旋转、比例和图层。移入回收站 2 张并永久删除其中 1 张，分别显示两种占位。恢复另一张并刷新后剩 1 个永久删除占位。840 × 520 窗口下色板、AI 面板同时展开仍可使用网格和文件夹 |
+
+**复现与修复**
+
+- 普通文件夹被另一窗口删除后，只请求导航刷新时，原规则的 UUID 仍相同，网格可能保留旧图片。现将规则可用性纳入刷新判断。打开带颜色的规则会清除旧选区，若已有提色写入尚未结束，结束后复核当前颜色条件。
+- 过长关键词曾被 Qt 截断，连续刷新会累积旧子菜单。现完整回填关键词并复用管理菜单。最初空画布试运行使用了不兼容的 `QPen` 构造参数，已改用位置参数。临时截图脚本曾在窗口释放后读取错误控件，修正等待顺序后两种 Qt 平台均已跑通。
+- 150% 专项复跑中 `test_color_rule_waits_for_old_inspection_to_publish` 曾在异步网格尚未填充时按行取图，引发 `IndexError`。等待导航结束且 3 行已经可用后再选择。`python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_smart_desktop.py` 连续 5 轮各 9 项通过，随后重跑专项和全量均通过。
+
+画布使用缩略图，大幅放大后细节有限。旧库升级前的 SQLite 备份不含图片，下一项为 M6-01 一致性备份与恢复。

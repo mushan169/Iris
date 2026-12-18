@@ -43,6 +43,8 @@ class ColorBar(QWidget):
         self._service: PaletteService | None = None
         self._selected: UUID | None = None
         self._hex: str | None = None
+        self._saved_tolerance: float | None = None
+        self._recheck: ColorFilter | None = None
         self._coverage = ""
         layout = QHBoxLayout(self)
         layout.setContentsMargins(22, 8, 22, 8)
@@ -109,7 +111,23 @@ class ColorBar(QWidget):
         self.status.setToolTip(f"已提取色板 / 全库可见素材（含全透明图）   {self._coverage}")
 
     def query(self) -> ColorFilter | None:
-        return ColorFilter(self._hex, self.tolerance.value()) if self._hex else None
+        tolerance = self._saved_tolerance
+        if tolerance is None:
+            tolerance = self.tolerance.value()
+        return ColorFilter(self._hex, tolerance) if self._hex else None
+
+    def restore_filter(self, color: ColorFilter | None) -> None:
+        with QSignalBlocker(self):
+            # An already running inspection can still publish a palette after the
+            # new grid has queried SQLite. Re-evaluate after this serial queue drains.
+            self._recheck = color if self.tasks.pool.activeThreadCount() else None
+            self._apply(color.hex if color else None)
+            value = color.tolerance if color else 15
+            self.tolerance.setValue(round(value))
+            # A saved query can have finer precision than the integer slider.
+            self._saved_tolerance = value if value != round(value) else None
+            self.threshold.setText(f"容差 {value:g}")
+            self.threshold.setToolTip(f"容差 {value}")
 
     def _choose(self) -> None:
         # Use Qt's hex input and bundled translations even on an English Windows desktop.
@@ -139,14 +157,14 @@ class ColorBar(QWidget):
             self.changed.emit(False)
 
     def _adjust(self, value: int) -> None:
+        self._saved_tolerance = None
         self.threshold.setText(f"容差 {value}")
+        self.threshold.setToolTip("")
         if self._hex:
             self.changed.emit(True)
 
     def reset(self) -> None:
-        with QSignalBlocker(self):
-            self._apply(None)
-            self.tolerance.setValue(15)
+        self.restore_filter(None)
 
     def activate(self, library: Library, selected: UUID | None) -> None:
         self._service = PaletteService(library)
@@ -198,6 +216,9 @@ class ColorBar(QWidget):
     def _finished(self, revision: int, result: object, error: str) -> None:
         if revision != self._revision:
             return
+        recheck, self._recheck = self._recheck, None
+        if recheck and recheck == self.query():
+            self.changed.emit(False)
         self.pick.setEnabled(True)
         if not isinstance(result, tuple):
             self._coverage = ""

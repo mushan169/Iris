@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from iris.domain.folders import Folder
 from iris.services import FolderService
 from iris.ui.controls import button
+from iris.ui.smart_folders import SmartMenu
 from iris.ui.style import icon
 
 
@@ -134,14 +135,30 @@ class FolderPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(5)
-        self.all_assets = button("  全部素材", "image", "allAssets")
+        scopes = QHBoxLayout()
+        scopes.setSpacing(4)
+        self.all_assets = button("全部素材", "image", "scope")
         self.all_assets.setCheckable(True)
         self.all_assets.clicked.connect(self.show_all)
-        layout.addWidget(self.all_assets)
-        self.trash = button("  回收站", "trash", "allAssets")
+        scopes.addWidget(self.all_assets, 1)
+        self.trash = button("回收站", "trash", "scope")
         self.trash.setCheckable(True)
         self.trash.clicked.connect(self.show_trash)
-        layout.addWidget(self.trash)
+        scopes.addWidget(self.trash, 1)
+        layout.addLayout(scopes)
+        self.boards = button("  参考板", "board", "allAssets")
+        self.boards.setToolTip("打开参考板，或将选中的素材带入画布")
+        layout.addWidget(self.boards)
+        self.smart = SmartMenu()
+        self.smart_new = button("", "plus", "flat")
+        self.smart_new.setFixedWidth(30)
+        self.smart_new.setToolTip("用当前筛选新建智能文件夹")
+        self.smart_new.setAccessibleName("新建智能文件夹")
+        self.smart_new.clicked.connect(lambda: self.smart.edit.emit(None))
+        saved = QHBoxLayout()
+        saved.addWidget(self.smart, 1)
+        saved.addWidget(self.smart_new)
+        layout.addLayout(saved)
         layout.addSpacing(4)
         bar = QHBoxLayout()
         bar.setContentsMargins(10, 0, 0, 0)
@@ -196,7 +213,7 @@ class FolderPanel(QWidget):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         height = event.size().height()
-        compact = 2 if height < 270 else 1 if height < 355 else 0
+        compact = 2 if height < 308 else 1 if height < 415 else 0
         if self._compact != compact:
             self._compact = compact
             # Leave room for a folder row when both search panels are expanded.
@@ -208,6 +225,8 @@ class FolderPanel(QWidget):
 
     @property
     def folder_id(self) -> UUID | None:
+        if self.smart.active:
+            return self.smart.active.folder_id
         folder = self.tree.selected_folder()
         return folder.id if folder else None
 
@@ -215,6 +234,7 @@ class FolderPanel(QWidget):
         previous = None if reset else self.tree.selected_folder()
         if reset:
             self.in_trash = False
+            self.smart.set_active(None)
         self.folders = folders
         with QSignalBlocker(self.tree):
             self.tree.populate(folders)
@@ -231,9 +251,13 @@ class FolderPanel(QWidget):
         self.show()
 
     def update_actions(self) -> None:
-        active = self.folder_id is not None
-        self.all_assets.setChecked(not active and not self.in_trash)
+        active = self.tree.selected_folder() is not None
+        self.all_assets.setChecked(not active and not self.in_trash and not self.smart.active)
         self.trash.setChecked(self.in_trash)
+        self.boards.setVisible(not self.in_trash)
+        self.boards.setText(f"  参考板   ·   {self.selection_count} 张" if self.selection_count else "  参考板")
+        self.smart.setVisible(not self.in_trash)
+        self.smart_new.setVisible(not self.in_trash)
         for action in (self.edit_info, self.add, self.move_to_trash):
             action.setVisible(not self.in_trash)
         for action in (self.restore, self.purge):
@@ -254,17 +278,20 @@ class FolderPanel(QWidget):
         self._show_scope(trashed=True)
 
     def _show_scope(self, *, trashed: bool) -> None:
-        with QSignalBlocker(self.tree):
-            self.tree.clearSelection()
-            self.tree.setCurrentItem(None)
+        self.clear_tree()
         self.in_trash = trashed
         self._navigate()
 
+    def clear_tree(self) -> None:
+        with QSignalBlocker(self.tree):
+            self.tree.clearSelection()
+            self.tree.setCurrentItem(None)
+
     def _navigate(self) -> None:
-        if self.folder_id:
+        if self.tree.selected_folder():
             self.in_trash = False
-        self.update_actions()
         self.navigate.emit()
+        self.update_actions()
 
     def _context(self, position: QPoint) -> None:
         item = self.tree.itemAt(position)

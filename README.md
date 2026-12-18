@@ -12,6 +12,8 @@
 
 **M4-03 已支持 AI 标签建议。** 单选图片即可请求本地建议，无需先给整库建索引。只添加你选中并确认的标签。查看[确认窗口](docs/benchmarks/m4-03.png)。
 
+**M5 已支持智能文件夹和绘画参考板。** 保存常用筛选，按最新素材动态匹配。在独立画布中摆放参考图、调整大小和层级，保存后随库重开。两项功能均可使用基础桌面环境。查看[智能文件夹](docs/benchmarks/m5-01.png)与[参考板](docs/benchmarks/m5-02.png)。
+
 - 产品核心：素材导入、组织、预览与检索。
 - AI 增强：自然语言搜图、以图搜图、相似图推荐；基础功能不依赖 AI。
 - 长期特色：色彩、构图、姿态分析与绘画参考板。
@@ -126,6 +128,22 @@ python -m iris
 3. 窗口显示候选总数，按差异从小到大最多展示 200 对。暂不支持翻到第 201 对，素材和条件不变时重扫会返回相同结果。用「上一对」「下一对」或左右方向键切换。滚轮缩放，拖动平移。对比图长边上限 1,440 像素，细节有疑问时可回到主界面查看原图。
 4. 保留两张可直接跳到下一对。只有点击指定图片下的「移入回收站…」并再次确认，才会移动那一张。涉及它的其他候选会从当前列表移除。可从回收站恢复，查重窗口没有永久删除操作。
 
+## 用智能文件夹保存常用筛选
+
+1. 在全部素材或某个普通文件夹里设置筛选。例如，选择「海岸线」文件夹、标签「剪影」、评分「4 星」。
+2. 点击左栏「智能文件夹」旁的「＋」。在[规则窗口](docs/benchmarks/m5-01-rule.png)填写名称，核对范围和条件，点「保存并打开」。至少选一个普通文件夹或设置一项筛选。普通文件夹只包含直接归入的素材。
+3. 从左栏下拉菜单切换规则。打开时按当前库里的素材重新匹配，编辑标签、评分或移动到回收站后会刷新。其他窗口的改动可按 `F5` 读取。主色只匹配已提取色板的图片。打开规则会退出 AI 搜图，排序和 AI 排名不写入规则。
+4. 临时调整顶部筛选后，名称旁出现 `*`。重新打开可恢复原条件，点击「＋」可另存为新规则。在菜单的「编辑或删除…」中可修改或删除已有规则。删除规则保留素材及原有归类。若原范围已被删除，请重新选择范围，同名新文件夹不会自动接替。
+
+## 用参考板摆放绘画素材
+
+1. 在网格里多选图片，点击左栏「参考板」。图片自动排入一块新画布。要追加到已有板，在窗口左侧选择目标，再点「添加所选」。未选图时可直接打开最近保存的参考板。
+2. 拖动图片摆放，按住 Ctrl 点击可多选。用「−」「＋」或 `Ctrl` 加滚轮调整所选图片大小。可旋转、置顶、置底。点「移出」或画布聚焦时按 `Delete` 仅移出图块。
+3. 拖动空白平移画布，滚轮缩放视图，点「适应」查看全板。输入板名后点「保存布局」或按 `Ctrl+S`。保存的是图块位置、大小、旋转和层级。平移和浏览倍率只影响当前视图。
+4. 素材移入回收站后，参考板保留[占位](docs/benchmarks/m5-03.png)。恢复素材后重新打开或刷新参考板即可重新显示。永久删除后占位仍保留，可手动移出。删除参考板需确认，库内原图和其他参考板均保留。
+
+每块参考板最多 500 个图块。同一素材可重复摆放。画布采用缩略图，大幅放大后细节有限，需要检查原画时可返回网格双击预览。
+
 ## Python 接口
 
 ### 创建和打开素材库
@@ -152,7 +170,38 @@ with TemporaryDirectory() as folder:
 
 无效路径、非空建库目标和损坏的库会触发 `iris.domain.library.LibraryError`。不支持的版本会触发其子类 `UnsupportedVersionError`。具体格式与检查规则见[数据库设计](docs/database_design.md)。
 
-首次打开第 1 至 7 版数据库时，Iris 会将原数据库备份到库内 `backups/`，再升级到第 8 版。库 UUID 和 `library.json` 格式版本不变。旧版程序无法打开升级后的数据库。库内备份仅含 SQLite 数据，完整备份还需保留清单和原图。
+首次打开第 1 至 8 版数据库时，Iris 会将原数据库备份到库内 `backups/`，再升级到第 9 版。库 UUID 和 `library.json` 格式版本不变。旧版程序无法打开升级后的数据库。库内备份仅含 SQLite 数据，完整备份还需保留清单和原图。
+
+### 智能文件夹与参考板
+
+下面的示例在临时库里保存动态筛选和一张图的布局，再重开核对。后续编辑用 `dataclasses.replace` 修改读回的记录，并保留服务返回的最新 `revision`。若另一窗口已更新记录，请重新读取后再编辑。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from PIL import Image
+from iris.services import (
+    AssetQuery, Board, BoardItem, BoardService, ImportService, LibraryService, SmartFolderService,
+)
+
+with TemporaryDirectory() as folder:
+    root = Path(folder)
+    library = LibraryService().create(root / "习作.irislib")
+    smart = SmartFolderService(library)
+    rule = smart.create("横向参考", AssetQuery(orientation="landscape"))
+    assert smart.list_assets(rule.id).total == 0
+    source = root / "海岸.png"
+    with Image.new("RGB", (120, 80), "teal") as image:
+        image.save(source)
+    ImportService(library).import_file(source)
+    asset, = smart.list_assets(rule.id).items
+    item = BoardItem(uuid4(), asset.id, x=120, y=80, scale=1.25, rotation=15, z_order=0)
+    board = BoardService(library).save(Board(uuid4(), "构图", 0, (item,)))
+    reopened = LibraryService().open(library.root)
+    assert BoardService(reopened).get(board.id) == board
+```
 
 ### 近似重复候选
 
@@ -324,4 +373,4 @@ with TemporaryDirectory() as folder:
 
 在项目根目录运行 `python -X utf8 -m scripts.benchmark_m1` 可复现 M1 完整验收。脚本只处理临时生成的数据。小样本与结果说明见[开发辅助脚本](scripts/README.md)。
 
-M3-05 已完成[固定插画集评测](docs/benchmarks/m3-05.md)。可按[复现说明](experiments/model_benchmark/README.md)复核分数或在本地重跑。M4 的色板、查重和标签建议已完成本轮验收。下一任务为 M5-01 动态智能文件夹，详见[迭代路线](docs/roadmap.md)。
+M3-05 已完成[固定插画集评测](docs/benchmarks/m3-05.md)。可按[复现说明](experiments/model_benchmark/README.md)复核分数或在本地重跑。M4 的视觉分析与 M5 的绘画辅助均已完成本轮验收。后续计划见[迭代路线](docs/roadmap.md)。

@@ -65,6 +65,10 @@ QPushButton#allAssets { text-align: left; padding-left: 12px; background: transp
 QPushButton#allAssets:hover { background: #303139; }
 QPushButton#allAssets:checked { background: #38334d; color: #e0d8ff; }
 QPushButton#allAssets:focus { border-color: #9d8ce9; }
+QPushButton#scope { background: transparent; border-color: transparent; padding: 0 3px; }
+QPushButton#scope:checked { background: #38334d; color: #e0d8ff; }
+QPushButton#scope:hover { background: #303139; }
+QPushButton#scope:focus { border-color: #9d8ce9; }
 QTreeWidget { background: transparent; border: none; outline: none; show-decoration-selected: 1; }
 QTreeWidget::item { height: 34px; color: #d1d2dc; }
 QTreeWidget::item:hover { background: #303139; }
@@ -134,6 +138,15 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
                 p.setBrush(QColor.fromHsv(248 + i * 4, 118 - i * 9, 255))
                 p.drawEllipse(QRectF(-2.6, -11.4, 5.2, 8.2))
                 p.rotate(360 / 7)
+        elif name == "smart":
+            _line(p, (2, 18), (2, 5), (9, 5), (11, 7), (20, 7), (20, 10))
+            _line(p, (2, 18), (2, 10), (13, 10))
+            _line(p, (2, 18), (10, 18))
+            p.drawEllipse(QPointF(16, 15), 3.8, 3.8)
+            _line(p, (19, 18), (22, 21))
+        elif name == "board":
+            for x, y, w, h in ((3, 3, 8, 12), (14, 3, 7, 7), (14, 13, 7, 8), (3, 18, 8, 3)):
+                p.drawRoundedRect(QRectF(x, y, w, h), 1, 1)
         elif name == "tag":
             _line(p, (3, 3), (12, 3), (22, 13), (13, 22), (3, 12), (3, 3))
             p.drawEllipse(QPointF(8, 8), 1.3, 1.3)

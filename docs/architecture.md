@@ -47,11 +47,19 @@ M4-02 的 [DuplicateService](../src/iris/services/duplicates.py) 复用已校验
 
 M4-03 的 [TagSuggestionService](../src/iris/services/suggestions.py) 由 `AISession` 持有，与搜索共用串行推理线程和模型。已有图像向量按完整模型信息读取，没有时仅在内存编码当前图，避免一次标签请求触发全库索引。词表向量按模型和提示语种缓存，释放会话时一并清理。生成建议期间没有数据库写操作。
 
+M5-01 的 [SmartFolderService](../src/iris/services/smart_folders.py) 保存 `AssetQuery` 与可选的普通文件夹 UUID。规则按版本编解码，复用已有的参数化查询和分页。这样既能跟随素材变化，又避免维护一份容易失效的结果清单。AI 提示词、参考图路径与 Top-K 排名不进入规则。
+
+M5-02、M5-03 的 [BoardService](../src/iris/services/boards.py) 使用独立图块 ID，允许同一素材在多个位置摆放。保存时核对参考板版次和每个图块的引用，再在同一事务内替换该板布局。素材的回收站状态通过查询取得，永久删除只清空素材外键，避免删除一个素材时丢失整板布局。规则与参考板分别使用版次检查，旧窗口不能覆盖较新的修改。
+
 以下服务待实现。
 
 - BackupService：一致性备份、临时位置恢复、校验后切换。
 
 ## 3. Qt UI 与并发
+
+M5-01 的[规则编辑器](../src/iris/ui/smart_folders.py)与主窗口共享串行写入队列。仅在保存成功后应用条件。切换规则前清空上一选区，避免打开色板时为旧图生成主色。若已有提色正在写入，队列完成后重新检查仍在使用的颜色条件。
+
+M5 的[独立画布](../src/iris/ui/board_canvas.py)采用 `QGraphicsView` 和 `QGraphicsObject`。按场景中心坐标记录图块，视图缩放独立。读写布局单独排队，缩略图采用两个线程、最多四项待返回任务。切换画布丢弃迟到的结果，关闭时等待工作线程退出。复用 `ImageService` 和现有缩略图，控制多图平铺的内存使用。最多放置 500 个图块，超过 64 个时新请求使用 256 像素档，其余使用 512 像素档。
 
 M4-03 在 AI 工作线程取得建议与缩略图，选图、模型或素材库变化时使旧请求失效。[确认窗口](../src/iris/ui/suggestions.py) 展示结果，用户确认后才由主窗口的写入队列调用 `MetadataService.add_suggested_tags`。该操作在事务内检查可见性并只追加缺少的关联，避免覆盖推理期间其他窗口的编辑。
 

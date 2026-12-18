@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from iris.domain.assets import SUPPORTED_FORMATS, AssetQuery
 from iris.ui.colors import ColorBar
-from iris.ui.controls import button
+from iris.ui.controls import button, restore_text
 from iris.ui.style import icon
 
 
@@ -143,6 +143,17 @@ class SearchBar(QWidget):
             color=self.colors.query(),
         )
 
+    def apply_query(self, query: AssetQuery) -> None:
+        with QSignalBlocker(self):
+            restore_text(self.text, query.text)
+            for choice, value in zip(self.choices, (
+                query.field, query.tag, query.rating, query.orientation, query.format,
+            ), strict=True):
+                if choice is self.tag and value and choice.findData(value) < 0:
+                    choice.addItem(value, value)
+                choice.setCurrentIndex(choice.findData(value) if value is not None else 0)
+            self.colors.restore_filter(query.color)
+
     def set_tags(self, names: tuple[str, ...]) -> None:
         previous = self.tag.currentData()
         with QSignalBlocker(self):
@@ -151,7 +162,9 @@ class SearchBar(QWidget):
             for name in names:
                 self.tag.addItem(name, name)
             if previous is not None:
-                self.tag.setCurrentIndex(max(0, self.tag.findData(previous)))
+                if self.tag.findData(previous) < 0:
+                    self.tag.addItem(previous, previous)
+                self.tag.setCurrentIndex(self.tag.findData(previous))
 
     def focus_search(self) -> None:
         self.text.setFocus()

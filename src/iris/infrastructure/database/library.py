@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -277,6 +277,15 @@ def _migrate_7_to_8(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 8")
 
 
+def _migrate_8_to_9(connection: sqlite3.Connection) -> None:
+    from iris.infrastructure.database.boards import create_board_tables
+    from iris.infrastructure.database.smart_folders import create_smart_folder_tables
+
+    create_smart_folder_tables(connection)
+    create_board_tables(connection)
+    connection.execute("PRAGMA user_version = 9")
+
+
 def _upgrade(connection: sqlite3.Connection, version: int) -> None:
     if version == 1:
         _migrate_1_to_2(connection)
@@ -292,6 +301,8 @@ def _upgrade(connection: sqlite3.Connection, version: int) -> None:
         _migrate_6_to_7(connection)
     if version <= 7:
         _migrate_7_to_8(connection)
+    if version <= 8:
+        _migrate_8_to_9(connection)
 
 
 def initial_database(library_id: UUID) -> bytes:
@@ -335,6 +346,8 @@ def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: b
         raise LibraryError("素材库缺少色板或主色表。")
     if version >= 8 and "asset_hashes" not in tables:
         raise LibraryError("素材库缺少感知哈希表。")
+    if version >= 9 and not {"smart_folders", "boards", "board_items"} <= tables:
+        raise LibraryError("素材库缺少智能文件夹或参考板数据表。")
     return version
 
 
@@ -374,6 +387,12 @@ def verify_database(path: Path, library_id: UUID) -> None:
             db.execute("SELECT asset_id, rank, lab_l, lab_a, lab_b, hex, weight FROM colors LIMIT 0")
         if version >= 8:
             db.execute("SELECT asset_id, algorithm, digest FROM asset_hashes LIMIT 0")
+        if version >= 9:
+            from iris.infrastructure.database.boards import verify_board_tables
+            from iris.infrastructure.database.smart_folders import verify_smart_folder_tables
+
+            verify_smart_folder_tables(db)
+            verify_board_tables(db)
         if version >= 3 and db.execute("""
             WITH RECURSIVE tree(id) AS (
                 SELECT id FROM folders WHERE parent_id IS NULL

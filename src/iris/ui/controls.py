@@ -3,10 +3,17 @@
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QPainter, QPaintEvent, QPen, QResizeEvent
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QMenu, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from iris.ui.style import icon, illustration
+
+
+def restore_text(control: QLineEdit, value: str) -> None:
+    """Avoid silently narrowing a saved value to Qt's default UTF-16 length."""
+    if 2 * len(value) > control.maxLength():
+        control.setMaxLength(2 * len(value))
+    control.setText(value)
 
 
 def button(text: str, symbol: str, kind: str = "") -> QPushButton:
