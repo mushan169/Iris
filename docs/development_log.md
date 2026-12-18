@@ -438,3 +438,32 @@ Windows 11，Conda `iris` 和独立环境 `local_data/m3-01` 均为 Python 3.12.
 **边界与下一步**
 
 编码由调用方主动发起，单次处理一张。查询会读入筛选后的全部候选向量，内存随候选数量增长。未接入桌面 AI 搜索，尚未评价实际绘画素材或确定默认模型。下一步 M3-04 接入桌面检索、取消与重试，处理模型缺失和显存不足。
+
+## 2026-12-18 · M3-04 · 桌面 AI 搜图与任务控制
+
+**变更**
+
+- 新增 [AISession](../src/iris/services/ai.py)、[AI 搜图面板](../src/iris/ui/ai_bar.py)及相似度网格。按模型显示覆盖数量，支持手动索引、取消、限次重试、文本与库内外图片查询、关键词和属性预过滤。回收站禁用 AI 查询。模型清单移入正式包，实验入口复用同一组校验规则。
+- 默认 Chinese-CLIP 和自动设备。权重校验与加载延迟至推理，缺少本地模型或依赖时保留普通搜索。显存不足后可选择 CPU，再重新发起操作。重试仅处理失败与取消项。第 6 版数据库无需迁移。
+- 本机独立模型环境内安装与基础环境同版的 PySide6 6.12.1 和可编辑 Iris。核对 PySide6、Essentials、Addons、WebEngine、Pdf、shiboken6 的许可元数据，均列出 LGPL-3.0-only、GPL-2.0-only 或 GPL-3.0-only。未改动 Conda 基础环境，未下载模型。
+
+**实测**
+
+Windows 11、Python 3.12.16。`git pull --ff-only` 确认基线 `ce1c768` 已包含远端更新。仅用合成图及临时库，模型加载使用本地文件。
+
+| 命令或场景 | 结果 |
+| --- | --- |
+| 基础环境设置 `$env:QT_SCALE_FACTOR='1.5'` 后运行 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_ai_desktop.py tests/integration/test_ai_session.py tests/integration/test_desktop.py` | 39 项通过。覆盖主线程隔离、取消、重试上限、切库、缺失模型、过期结果、分数对齐、关闭、GPU 不可用与显存不足故障注入 |
+| 独立环境 `python -X utf8 -m experiments.clip_retrieval.verify_desktop --device cuda` 和 `--device cpu` | 两个模型、两种设备均在 12 张合成图中完成 2 张后停止，继续补齐至 12 张，文本、库内查相似、外部图片查副本及关闭通过 |
+| Windows 原生 Qt 隐藏窗口，1140 × 760、840 × 520 | 实测基础环境缺运行库提示。独立环境实测 CUDA 索引中止后续跑、中文查询「落日下的帆船」、相似图片、库外参考、评分筛选、设备和模型切换、CPU 英文检索及超长输入提示，正常退出 |
+| 两环境 `python -m pip check`、`python -m iris --version` 与编译检查 | 依赖和入口可用，版本仍为 0.0.1。可从项目根目录用 `.\local_data\m3-01\Scripts\python.exe -m iris` 运行桌面 AI |
+
+**问题与处理**
+
+- 在单线程 Qt 线程池中，首次索引取消后继续曾阻塞在张量传输。原生和离屏窗口均复现，已结束挂起的临时验证进程。改由一个常驻 Python 工作线程持有模型会话，Qt 排队信号交付结果。加入跨调用线程状态断言和[真实窗口复测脚本](../experiments/clip_retrieval/verify_desktop.py)。复测通过。
+- 旧的模型状态检查可能晚于设备切换返回。现在每次切换先使在途请求失效，覆盖数量以最新请求为准。
+- 独立环境首次离线可编辑安装时，setuptools 解析含花括号的临时路径失败。将该次进程的 TEMP 和 TMP 指向忽略目录 `local_data` 后，`python -m pip install --no-index --no-deps --no-build-isolation -e .` 成功。
+
+**边界与下一步**
+
+停止索引会等待当前图片完成，取消查询时丢弃迟到结果。显存不足采用模拟故障，未主动耗尽设备显存。下一步 M3-05 固定测试集、质量与延迟评测。

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import suppress
+from threading import Event
 from uuid import UUID
 
 from PIL import Image
@@ -48,19 +49,38 @@ class EmbeddingService:
 
     def index_pending(
         self, encoder: ImageEncoder, *, limit: int | None = None,
+        retry: bool = False, cancel: Event | None = None,
     ) -> Iterator[EmbeddingJob]:
-        """Process a snapshot on the calling worker, holding no locks between results."""
+        """Process either fresh work or explicit retries, holding no lock between results."""
         if limit is not None and (type(limit) is not int or not 1 <= limit < 2**63):
             raise ValueError("编码数量必须是正整数。")
         model = encoder.model_info()
-        for asset_id in self._repository.pending_ids(model, limit):
+        work: Iterator[tuple[UUID, EmbeddingJob | None]]
+        if retry:
+            jobs = self._repository.retryable_jobs(model, limit)
+            if not jobs:
+                progress = self.progress(model)
+                if progress.failed or progress.cancelled:
+                    raise LibraryError("剩余任务均已达到三次尝试上限。")
+                return
+            work = ((previous.asset_id, previous) for previous in jobs)
+        else:
+            work = ((key, None) for key in self._repository.pending_ids(model, limit))
+        for asset_id, previous in work:
+            if cancel is not None and cancel.is_set():
+                return
             if encoder.model_info() != model:
                 raise LibraryError("编码期间模型已切换。")
             try:
-                job = self.enqueue(asset_id, model)
+                job = self.retry(previous) if previous is not None else self.enqueue(asset_id, model)
             except AssetUnavailableError:
                 # A pending asset may have moved to trash since the snapshot.
                 continue
+            except LibraryError:
+                # A stale retry cannot claim a newer task or a now-hidden asset.
+                if previous is not None and self.job(asset_id, model) != previous:
+                    continue
+                raise
             if job.state != "queued":
                 continue
             try:

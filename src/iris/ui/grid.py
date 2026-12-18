@@ -47,8 +47,17 @@ class TileDelegate(QStyledItemDelegate):
             painter.drawLine(x - 1, y + 3, x + 5, y - 3)
         painter.setPen(QColor("#cbbcff" if selected else "#c8c9d1"))
         label = QRect(box.left(), box.bottom() + 5, box.width(), 22)
+        score = index.data(AssetModel.SCORE_ROLE)
+        if score is not None and label.width() > 100:
+            painter.setPen(QColor("#bfb0ff"))
+            painter.drawText(label, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{score:.3f}")
+            label.adjust(0, 0, -51, 0)
+            painter.setPen(QColor("#cbbcff" if selected else "#c8c9d1"))
         text = option.fontMetrics.elidedText(index.data(), Qt.TextElideMode.ElideMiddle, label.width())
-        painter.drawText(label, Qt.AlignmentFlag.AlignCenter, text)
+        alignment = Qt.AlignmentFlag.AlignCenter if score is None else (
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+        )
+        painter.drawText(label, alignment, text)
         painter.restore()
 
 

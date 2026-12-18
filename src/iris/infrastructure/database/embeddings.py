@@ -38,10 +38,12 @@ def _job(db: sqlite3.Connection, asset_id: UUID, model_id: str) -> EmbeddingJob 
         SELECT j.* FROM jobs j JOIN assets a ON a.id = j.asset_id
         WHERE j.asset_id = ? AND j.model_id = ? AND a.imported_at IS NOT NULL AND a.deleted_at IS NULL
     """, (str(asset_id), model_id)).fetchone()
-    if row is None:
-        return None
+    return _job_record(row) if row is not None else None
+
+
+def _job_record(row: sqlite3.Row) -> EmbeddingJob:
     return EmbeddingJob(
-        id=UUID(row["id"]), asset_id=asset_id, model_id=model_id, state=row["state"],
+        id=UUID(row["id"]), asset_id=UUID(row["asset_id"]), model_id=row["model_id"], state=row["state"],
         attempt=row["attempt"], error=row["error"], updated_at=datetime.fromisoformat(row["updated_at"]),
     )
 
@@ -96,6 +98,17 @@ class SQLiteEmbeddingRepository(LibraryRepository):
                 ORDER BY j.id IS NULL, j.updated_at, a.imported_at, a.id LIMIT ?
             """, (model.id, -1 if limit is None else limit))
             return tuple(UUID(row["id"]) for row in rows)
+
+    def retryable_jobs(self, model: ModelInfo, limit: int | None) -> tuple[EmbeddingJob, ...]:
+        # One snapshot per explicit request. A repeated failure is never retried in this pass.
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT j.* FROM jobs j JOIN assets a ON a.id = j.asset_id
+                WHERE j.model_id = ? AND j.state IN ('failed', 'cancelled') AND j.attempt < ?
+                  AND a.imported_at IS NOT NULL AND a.deleted_at IS NULL
+                ORDER BY j.updated_at, j.id LIMIT ?
+            """, (model.id, MAX_ATTEMPTS, -1 if limit is None else limit))
+            return tuple(_job_record(row) for row in rows)
 
     def candidates(
         self, model: ModelInfo, query: AssetQuery, folder_id: UUID | None, *,

@@ -126,6 +126,8 @@ class EmbeddingRepository(Protocol):
 
     def pending_ids(self, model: ModelInfo, limit: int | None) -> tuple[UUID, ...]: ...
 
+    def retryable_jobs(self, model: ModelInfo, limit: int | None) -> tuple[EmbeddingJob, ...]: ...
+
     def candidates(
         self, model: ModelInfo, query: AssetQuery, folder_id: UUID | None, *,
         reference_id: UUID | None, exclude_id: UUID | None, exclude_sha256: str | None,

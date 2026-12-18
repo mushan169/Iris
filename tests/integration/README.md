@@ -19,3 +19,5 @@ M2-04 的 [test_trash.py](test_trash.py) 验证软删除、批量恢复、原图
 M3-02 的 [test_embeddings.py](test_embeddings.py) 使用测试编码器和临时库验证模型版本隔离、单次任务、可见性、并发、进程中断、写入回滚和回收站清理。[单元测试](../unit/test_embedding_types.py) 验证模型标识、浮点格式、生命周期和无 AI 运行时的导入。可执行 `python -X utf8 -m pytest -q -W error --tb=short tests/unit/test_embedding_types.py tests/integration/test_embeddings.py tests/integration/test_library_migration.py`。另在独立环境运行[双模型实测](../../experiments/clip_retrieval/README.md)。
 
 M3-03 的 [test_semantic_search.py](test_semantic_search.py) 验证按需补齐、重试、库内外图片、组合过滤、候选损坏和参考图可见性。与[精确排序测试](../unit/test_ranking.py)一起执行 `python -X utf8 -m pytest -q -W error tests/unit/test_ranking.py tests/integration/test_semantic_search.py`。基础环境无需 NumPy 或权重。CPU 与 CUDA 离线验证见[检索验证脚本](../../experiments/clip_retrieval/README.md)。
+
+M3-04 的 [会话测试](test_ai_session.py) 和 [桌面测试](test_ai_desktop.py) 覆盖预检、重试上限、设备异常、结果排序、过期请求、切库和关闭。运行 `python -X utf8 -m pytest -q -W error tests/integration/test_ai_session.py tests/integration/test_ai_desktop.py`。另用[离屏模型验证](../../experiments/clip_retrieval/verify_desktop.py)检查真实模型取消后继续与三种检索。

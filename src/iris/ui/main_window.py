@@ -8,7 +8,7 @@ from threading import Event
 from typing import Literal
 from uuid import UUID
 
-from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton,
@@ -24,6 +24,7 @@ from iris.services import (
     FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
     MetadataPatch, MetadataSelection, MetadataService, TrashService,
 )
+from iris.ui.ai_bar import AIBar
 from iris.ui.asset_model import AssetModel
 from iris.ui.controls import EmptyState, Footer, Header
 from iris.ui.folders import FolderPanel
@@ -77,6 +78,7 @@ class MainWindow(QMainWindow):
         self.empty = EmptyState()
         self.grid = AssetGrid(self.model)
         self.folders = FolderPanel(self._selected_ids)
+        self.ai = AIBar(lambda: (self.search.query(), self.folders.folder_id))
         self.metadata = MetadataPanel()
         self.stack = QStackedWidget()
         self.loading = QLabel("正在读取素材…")
@@ -91,6 +93,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.header)
         layout.addWidget(self.search)
+        layout.addWidget(self.ai)
         body = QHBoxLayout()
         body.setSpacing(0)
         body.addWidget(self.folders)
@@ -109,6 +112,10 @@ class MainWindow(QMainWindow):
         self.header.sort_changed.connect(self.reload)
         self.header.reload.clicked.connect(self.refresh)
         self.search.changed.connect(lambda defer: self.reload(defer=defer))
+        self.search.ai.toggled.connect(self._toggle_ai)
+        self.ai.searching.connect(self._searching)
+        self.ai.results.connect(self._ranked)
+        self.ai.cleared.connect(self.reload)
         self.folders.navigate.connect(self.reload)
         self.folders.edit.connect(self._edit_folders)
         self.folders.edit_info.clicked.connect(self.edit_metadata)
@@ -141,7 +148,9 @@ class MainWindow(QMainWindow):
         delete.activated.connect(lambda: self._trash_action("move"))
 
     def _primary(self) -> None:
-        if self.model.query.active:
+        if self.model.ranked:
+            self.ai.clear_search()
+        elif self.model.query.active:
             self.search.reset()
         elif self.model.folder_id or self.model.trashed:
             self.folders.show_all()
@@ -152,6 +161,41 @@ class MainWindow(QMainWindow):
 
     def _selected_ids(self) -> tuple[UUID, ...]:
         return tuple(self.model.asset(index.row()).id for index in self.grid.selectedIndexes())
+
+    def _toggle_ai(self, enabled: bool) -> None:
+        if enabled and self.model.library and not self.folders.in_trash:
+            self.ai.activate(self.model.library)
+        else:
+            self._hide_ai()
+            if self.model.ranked:
+                self.reload()
+
+    def _hide_ai(self) -> None:
+        if not self.ai.isHidden():
+            self.ai.dismiss()
+        with QSignalBlocker(self.search.ai):
+            self.search.ai.setChecked(False)
+        self.header.similarity.hide()
+        self.header.sort.show()
+
+    def _searching(self) -> None:
+        self.loading.setText("正在按相似度检索…")
+        self.stack.setCurrentWidget(self.loading)
+        self.header.sort.hide()
+        self.header.similarity.show()
+        self._ranked((), pending=True)
+
+    def _ranked(self, hits: tuple[tuple[Asset, float], ...], *, pending: bool = False) -> None:
+        if self._closing or not self.model.library:
+            return
+        self.model.load(
+            self.model.library, self.model.order, self.folders.folder_id, self.search.query(),
+            ranking=hits,
+        )
+        if not pending:
+            self._page_loaded(len(hits))
+        else:
+            self._count()
 
     def _confirm_purge(self, assets: tuple[Asset, ...]) -> bool:
         dialog = QMessageBox(self)
@@ -258,6 +302,7 @@ class MainWindow(QMainWindow):
         self.model.paging_paused = importing
         self.header.setEnabled(not busy)
         self.search.setEnabled(not busy)
+        self.ai.setEnabled(not busy)
         self.folders.setEnabled(not busy)
         self.empty.setEnabled(not busy)
         self.footer.busy(importing)
@@ -268,6 +313,8 @@ class MainWindow(QMainWindow):
     def open_library(self, root: Path, *, create: bool = False) -> None:
         if self._busy:
             return
+        if self.model.library:
+            self._toggle_ai(False)
         self._set_busy(True)
         self.footer.message.setText("正在创建素材库…" if create else "正在打开素材库…")
         self.tasks.start("library", partial(_open, root, create))
@@ -276,6 +323,14 @@ class MainWindow(QMainWindow):
         if self.model.library and not self._busy:
             if self.folders.in_trash != self.model.trashed:
                 self.search.reset(notify=False)
+            self.search.ai.setVisible(not self.folders.in_trash)
+            if self.folders.in_trash:
+                self._hide_ai()
+            if self.ai.source is not None:
+                self.ai.repeat(defer=defer)
+                return
+            self.header.similarity.hide()
+            self.header.sort.show()
             self.loading.setText("正在读取素材…")
             self.stack.setCurrentWidget(self.loading)
             self.model.load(
@@ -290,7 +345,12 @@ class MainWindow(QMainWindow):
         self._count()
         if self.stack.currentWidget() != self.grid:
             if not total:
-                if self.model.query.active:
+                if self.model.ranked:
+                    self.empty.set_empty_query()
+                    self.empty.title.setText("没有符合条件的已索引素材")
+                    self.empty.subtitle.setText("请检查筛选条件，或更新全库索引后再试。")
+                    self.empty.primary.setText("返回普通列表")
+                elif self.model.query.active:
                     self.empty.set_empty_query()
                 elif self.model.trashed:
                     self.empty.set_empty_trash()
@@ -302,7 +362,8 @@ class MainWindow(QMainWindow):
             if total:
                 self.grid.scrollToTop()
                 focus = QApplication.focusWidget()
-                if not self.folders.tree.hasFocus() and not self.search.isAncestorOf(focus):
+                if (not self.folders.tree.hasFocus() and not self.search.isAncestorOf(focus)
+                        and not self.ai.isAncestorOf(focus)):
                     self.grid.setFocus()
 
     def _page_failed(self, error: str) -> None:
@@ -313,11 +374,15 @@ class MainWindow(QMainWindow):
         self._notice(error)
 
     def _count(self) -> None:
-        selected = len(self.grid.selectionModel().selectedIndexes())
+        indexes = self.grid.selectionModel().selectedIndexes()
+        selected = len(indexes)
+        self.ai.selection(self.model.asset(indexes[0].row()) if selected == 1 else None)
         self.folders.selection_count = selected
         self.folders.update_actions()
         label = "找到" if self.model.query.active else "共"
         text = f"{label} {self.model.total} 张"
+        if self.model.ranked:
+            text = f"相似度排序    {self.model.total} 张"
         if self.model.trashed:
             text = "回收站    " + text
         self.footer.count.setText(text + (f"    已选 {selected} 张" if selected else ""))
@@ -414,6 +479,7 @@ class MainWindow(QMainWindow):
                 folders, tags = result
                 self.folders.populate(folders)
                 self.search.set_tags(tags)
+                self.ai.refresh()
                 if (
                     key[1] or self.folders.folder_id != self.model.folder_id
                     or self.search.query() != self.model.query
@@ -426,6 +492,7 @@ class MainWindow(QMainWindow):
             self.search.reset(notify=False)
             self.search.set_tags(tags)
             self.search.show()
+            self.search.ai.show()
             self.folders.service = FolderService(library)
             self.folders.populate(folders, reset=True)
             self.empty.set_library(True)
@@ -435,6 +502,8 @@ class MainWindow(QMainWindow):
             self._report(recovered, recovery=True, purges=purges)
         elif isinstance(result, ImportReport):
             self._report(result.results, cancelled=result.cancelled)
+            self.ai.clear_search()
+            self.ai.refresh()
             self.search.reset(notify=False)
             self.folders.show_all()
 
@@ -500,6 +569,8 @@ class MainWindow(QMainWindow):
             self._closing = True
             self._busy = True
             self._stop.set()
+            self._hide_ai()
+            self.ai.tasks.shutdown()
             self.model.stop_pending_read()
             self.preview.reject()
             self.loading.setText("正在结束后台任务…")
@@ -508,7 +579,7 @@ class MainWindow(QMainWindow):
         pools = (self.tasks.pool, self.model.tasks.pool, self.preview.tasks.pool)
         for pool in pools:
             pool.clear()
-        if any(pool.activeThreadCount() for pool in pools):
+        if not self.ai.tasks.idle() or any(pool.activeThreadCount() for pool in pools):
             event.ignore()
             QTimer.singleShot(30, self.close)
         else:

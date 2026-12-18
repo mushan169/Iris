@@ -66,6 +66,12 @@ class AssetService:
     def get_asset(self, asset_id: UUID, *, trashed: bool = False) -> Asset | None:
         return self._repository.get_asset(asset_id, trashed=trashed)
 
+    def get_assets(self, ids: tuple[UUID, ...]) -> tuple[Asset, ...]:
+        """Resolve a ranked page in one snapshot, omitting no-longer-visible assets."""
+        if len(ids) > 500 or any(not isinstance(key, UUID) for key in ids):
+            raise ValueError("每页最多读取 500 个有效素材标识。")
+        return self._repository.get_assets(ids)
+
     def list_assets(
         self, *, order: AssetOrder = "newest", offset: int = 0, limit: int = 96,
         folder_id: UUID | None = None, query: AssetQuery = AssetQuery(), trashed: bool = False,

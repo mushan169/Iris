@@ -12,6 +12,15 @@ QMainWindow, QDialog, QWidget#canvas, QListView { background: #17181d; }
 QWidget { color: #f3f3f7; font-family: "Microsoft YaHei UI"; font-size: 13px; }
 QWidget#header { background: #202126; border-bottom: 1px solid #303138; }
 QWidget#search { background: #1e1f25; border-bottom: 1px solid #303138; }
+QWidget#aiBar { background: #22212c; border-bottom: 1px solid #413a56; }
+QPushButton#aiSwitch { color: #d9cfff; background: #302c40; border-color: #49415e; padding: 0 10px; }
+QPushButton#aiSwitch:checked, QPushButton#aiSwitch:hover { background: #463d63; border-color: #9986df; }
+QWidget#aiBar QPushButton { padding: 0 10px; min-height: 30px; }
+QWidget#aiBar QLineEdit { background: #17171f; border: 1px solid #524b68; border-radius: 6px;
+    padding: 0 9px; min-height: 32px; placeholder-text-color: #aaa6bd; }
+QWidget#aiBar QLineEdit:focus { border-color: #bba7ff; }
+QLabel#aiStatus { color: #c5bfd9; font-size: 12px; }
+QLabel#aiError { color: #ffc1af; font-size: 12px; }
 QLineEdit#keywords { background: #16171b; border: 1px solid #40424c; border-radius: 6px;
     padding: 0 7px; min-height: 32px; placeholder-text-color: #9596a5; }
 QLineEdit#keywords:focus { border-color: #a793f5; }
@@ -110,6 +119,11 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
                 p.setBrush(QColor.fromHsv(248 + i * 4, 118 - i * 9, 255))
                 p.drawEllipse(QRectF(-2.6, -11.4, 5.2, 8.2))
                 p.rotate(360 / 7)
+        elif name == "spark":
+            _line(p, (10, 4), (12, 10), (19, 13), (12, 15), (10, 22),
+                  (8, 15), (2, 13), (8, 10), (10, 4))
+            _line(p, (19, 2), (19, 8))
+            _line(p, (16, 5), (22, 5))
         elif name == "folder":
             _line(p, (2, 19), (2, 5), (9, 5), (11, 8), (21, 8), (21, 11))
             _line(p, (2, 19), (5, 11), (23, 11), (20, 19), (2, 19))

@@ -60,6 +60,11 @@ class SearchBar(QWidget):
         line = QHBoxLayout(self)
         line.setContentsMargins(22, 10, 22, 10)
         line.setSpacing(8)
+        self.ai = QPushButton(icon("spark", "#c6b7ff"), "AI 搜图")
+        self.ai.setObjectName("aiSwitch")
+        self.ai.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ai.setCheckable(True)
+        self.ai.setToolTip("展开本地语义搜索、以图搜图与索引管理")
         self.field = Choice("搜索范围", 103, [
             ("全部字段", "all"), ("文件名", "name"), ("标签", "tag"),
             ("作者", "author"), ("备注", "note"), ("来源", "source_url"),
@@ -98,6 +103,7 @@ class SearchBar(QWidget):
         for choice in self.choices[1:]:
             line.addWidget(choice)
         line.addWidget(self.clear)
+        line.addWidget(self.ai)
         escape = QShortcut(QKeySequence("Esc"), self, activated=self.reset)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.hide()

@@ -130,6 +130,7 @@ class FolderPanel(QWidget):
         self.setObjectName("sidebar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFixedWidth(222)
+        self._compact = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(5)
@@ -191,6 +192,14 @@ class FolderPanel(QWidget):
         for action in (self.move_to_trash, self.restore, self.purge):
             layout.addWidget(action)
         self.hide()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        compact = event.size().height() < 355
+        if self._compact != compact:
+            self._compact = compact
+            self.layout().setSpacing(2 if compact else 5)
+            self.setStyleSheet("QPushButton { min-height: 24px; }" if compact else "")
 
     @property
     def folder_id(self) -> UUID | None:

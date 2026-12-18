@@ -2,11 +2,13 @@
 
 from collections.abc import Sequence
 from importlib.metadata import version
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from PIL import Image
 
+from iris.ai.checkpoints import CHINESE_CLIP, CLIP, Checkpoint
 from iris.domain.embeddings import Embedding, ModelInfo
 from iris.domain.library import LibraryError
 
@@ -32,6 +34,50 @@ class ClipSnapshot(Protocol):
     def verify(self, root: Path) -> Path: ...
 
 
+def _identity(
+    snapshot: ClipSnapshot, model: str, processor: str, tokenizer: str, dimension: int,
+) -> ModelInfo:
+    signature = (
+        f"iris-rgb-white-v1|{model}|{snapshot.config_sha256}"
+        f"|{processor}|{tokenizer}|transformers-{version('transformers')}"
+        f"|pillow-{version('pillow')}"
+    )
+    return ModelInfo(
+        provider="transformers", checkpoint=snapshot.repo, revision=snapshot.revision,
+        weights_sha256=snapshot.weights_sha256, preprocessing_signature=signature,
+        dimension=dimension,
+    )
+
+
+def local_model_info(snapshot: Checkpoint, root: Path) -> ModelInfo:
+    """Predict the pinned processor's identity without importing torch or loading weights."""
+    try:
+        snapshot.check_files(root)
+    except (OSError, ValueError) as exc:
+        raise LibraryError("模型缺失或配置不完整，请检查 models 文件夹。") from exc
+    try:
+        if find_spec("torch") is None or find_spec("transformers") is None:
+            raise ImportError
+        if snapshot == CHINESE_CLIP:
+            return _identity(snapshot, "ChineseCLIPModel", "ChineseCLIPImageProcessor", "BertTokenizer", 512)
+        if snapshot == CLIP:
+            return _identity(snapshot, "CLIPModel", "CLIPImageProcessor", "CLIPTokenizer", 512)
+        raise LibraryError("不支持此 CLIP 模型。")
+    except (ImportError, ValueError) as exc:
+        raise LibraryError("缺少模型运行库，请使用 AI 环境启动 Iris。") from exc
+
+
+def cuda_available() -> bool:
+    try:
+        import torch
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise LibraryError("无法载入 PyTorch，请检查 AI 环境。") from exc
+    try:
+        return torch.cuda.is_available()
+    except (OSError, RuntimeError):
+        return False
+
+
 class LocalClipEncoder:
     def __init__(
         self, snapshot: ClipSnapshot, root: Path, *, device: Literal["cpu", "cuda"] = "cpu"
@@ -55,9 +101,9 @@ class LocalClipEncoder:
                 raise LibraryError("本地模型目录不可用。")
             from transformers import ChineseCLIPModel, ChineseCLIPProcessor, CLIPModel, CLIPProcessor
 
-            if snapshot.repo == "openai/clip-vit-base-patch32":
+            if snapshot.repo == CLIP.repo:
                 model_cls, processor_cls = CLIPModel, CLIPProcessor
-            elif snapshot.repo == "OFA-Sys/chinese-clip-vit-base-patch16":
+            elif snapshot.repo == CHINESE_CLIP.repo:
                 model_cls, processor_cls = ChineseCLIPModel, ChineseCLIPProcessor
             else:
                 raise LibraryError("不支持此 CLIP 模型。")
@@ -69,20 +115,13 @@ class LocalClipEncoder:
             if any(loading.values()):
                 raise LibraryError("模型权重未完整加载。")
             model.eval().float().to(self._device)
-            signature = (
-                f"iris-rgb-white-v1|{type(model).__name__}|{snapshot.config_sha256}"
-                f"|{type(processor.image_processor).__name__}"
-                f"|{type(processor.tokenizer).__name__}|transformers-{version('transformers')}"
-                f"|pillow-{version('pillow')}"
-            )
-            self._info = ModelInfo(
-                provider="transformers", checkpoint=snapshot.repo, revision=snapshot.revision,
-                weights_sha256=snapshot.weights_sha256, preprocessing_signature=signature,
-                dimension=model.config.projection_dim,
+            self._info = _identity(
+                snapshot, type(model).__name__, type(processor.image_processor).__name__,
+                type(processor.tokenizer).__name__, model.config.projection_dim,
             )
             self._processor, self._model = processor, model
         except ImportError as exc:
-            raise LibraryError("请在已安装 PyTorch 和 Transformers 的环境中运行。") from exc
+            raise LibraryError("请使用已安装 PyTorch 和 Transformers 的 AI 环境。") from exc
         except (OSError, ValueError, RuntimeError) as exc:
             raise LibraryError("无法加载模型，请检查本地快照与运行设备。") from exc
 
@@ -123,7 +162,10 @@ class LocalClipEncoder:
         from transformers import ChineseCLIPModel
 
         with torch.inference_mode():
-            inputs = self._processor(text=list(texts), padding=True, return_tensors="pt").to(self._device)
+            inputs = self._processor(text=list(texts), padding=True, return_tensors="pt")
+            if inputs["input_ids"].shape[1] > self._model.config.text_config.max_position_embeddings:
+                raise LibraryError("描述超过当前模型的长度限制，请缩短后重试。")
+            inputs = inputs.to(self._device)
             if isinstance(self._model, ChineseCLIPModel):
                 # Transformers 4.57.6's text-only helper expects a disabled pooler.
                 # Match ChineseCLIPModel.forward: project the final CLS token.
@@ -136,4 +178,9 @@ class LocalClipEncoder:
             return tuple(Embedding.from_values(info, "text", row) for row in features.float().tolist())
 
     def unload(self) -> None:
+        release_cuda = self._model is not None and self._device == "cuda"
         self._model = self._processor = self._info = None
+        if release_cuda:
+            import torch
+
+            torch.cuda.empty_cache()

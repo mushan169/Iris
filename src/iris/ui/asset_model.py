@@ -14,6 +14,7 @@ from iris.ui.tasks import Tasks, pixmap
 
 
 class AssetModel(QAbstractListModel):
+    SCORE_ROLE = Qt.ItemDataRole.UserRole + 1
     page_loaded = Signal(int)
     failed = Signal(str)
     repaint_needed = Signal()
@@ -26,6 +27,8 @@ class AssetModel(QAbstractListModel):
         self.folder_id: UUID | None = None
         self.query = AssetQuery()
         self.trashed = False
+        self.ranked = False
+        self._scores: tuple[float, ...] = ()
         self._delay = QTimer(self)
         self._delay.setSingleShot(True)
         self._delay.timeout.connect(self.fetchMore)
@@ -48,6 +51,7 @@ class AssetModel(QAbstractListModel):
     def load(
         self, library: Library, order: AssetOrder = "newest", folder_id: UUID | None = None,
         query: AssetQuery = AssetQuery(), *, defer: bool = False, trashed: bool = False,
+        ranking: tuple[tuple[Asset, float], ...] | None = None,
     ) -> None:
         self.beginResetModel()
         self._delay.stop()
@@ -57,11 +61,15 @@ class AssetModel(QAbstractListModel):
         self.folder_id = folder_id
         self.query = query
         self.trashed = trashed
-        self._items.clear()
-        self.total = 0
+        self.ranked = ranking is not None
+        self._items = [asset for asset, _ in ranking or ()]
+        self._scores = tuple(score for _, score in ranking or ())
+        self.total = len(self._items)
         self._loading = False
         self._clear_images()
         self.endResetModel()
+        if self.ranked:
+            return
         if defer:
             self._delay.start(220)
         else:
@@ -94,7 +102,7 @@ class AssetModel(QAbstractListModel):
         )
 
     def fetchMore(self, parent: QModelIndex = QModelIndex()) -> None:
-        if parent.isValid() or not self.library or self._loading or self.paging_paused:
+        if self.ranked or parent.isValid() or not self.library or self._loading or self.paging_paused:
             return
         if self._items and self.rowCount() >= self.total:
             return
@@ -119,8 +127,12 @@ class AssetModel(QAbstractListModel):
         info = self.asset(row).image
         if role == Qt.ItemDataRole.DisplayRole:
             return info.name
+        if role == self.SCORE_ROLE:
+            return self._scores[row] if self.ranked else None
         if role == Qt.ItemDataRole.ToolTipRole:
             detail = self._errors.get(row, f"{info.format}   {info.width} × {info.height}")
+            if self.ranked:
+                detail += f"\n相似度  {self._scores[row]:.4f}"
             return f"{info.name}\n{detail}"
         if role == Qt.ItemDataRole.UserRole:
             return self._errors.get(row)

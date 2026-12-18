@@ -66,6 +66,10 @@ class Header(QWidget):
         self.reload.setToolTip("刷新素材库 (F5)")
         self.reload.setAccessibleName("刷新素材库")
         self.sort = MenuButton("sort", "最新导入     ")
+        self.similarity = QLabel("相似度优先")
+        self.similarity.setObjectName("muted")
+        self.similarity.setToolTip("按相似度从高到低排列，分数为归一化向量的点积")
+        self.similarity.hide()
         sorting = QMenu(self)
         for title, order in [("最新导入", "newest"), ("最早导入", "oldest"),
                              ("文件名称", "name"), ("文件最大", "size"), ("评分最高", "rating")]:
@@ -76,7 +80,7 @@ class Header(QWidget):
         self.folder = button("导入文件夹", "folder")
         self.files = button("导入图片", "plus", "primary")
         self.files.setToolTip("选择一张或多张图片 (Ctrl+I)")
-        for control in (self.reload, self.sort, self.folder, self.files):
+        for control in (self.reload, self.sort, self.similarity, self.folder, self.files):
             bar.addWidget(control)
         self.set_library("")
 
@@ -85,6 +89,7 @@ class Header(QWidget):
         self.sort_changed.emit(action.data())
 
     def set_library(self, name: str) -> None:
+        self.similarity.hide()
         self.library.setText(self.library.fontMetrics().elidedText(
             name, Qt.TextElideMode.ElideMiddle, 155
         ).replace("&", "&&") + "     ")

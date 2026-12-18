@@ -188,6 +188,19 @@ class SQLiteAssetRepository(LibraryRepository):
             ).fetchone()
             return _asset(row) if row is not None else None
 
+    def get_assets(self, ids: tuple[UUID, ...]) -> tuple[Asset, ...]:
+        if not ids:
+            return ()
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT {_COLUMNS} FROM assets AS a WHERE a.id IN ({placeholders}) "
+                "AND a.imported_at IS NOT NULL AND a.deleted_at IS NULL",
+                tuple(map(str, ids)),
+            )
+            found = {item.id: item for item in map(_asset, rows)}
+        return tuple(found[key] for key in ids if key in found)
+
     def find_by_sha256(self, sha256: str) -> Asset | None:
         with self._connect() as db:
             row = db.execute(
