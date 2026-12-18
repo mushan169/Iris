@@ -1,6 +1,5 @@
 """Iris desktop library browser."""
 
-from collections import Counter
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -9,10 +8,12 @@ from typing import Literal
 from uuid import UUID
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtGui import (
+    QCloseEvent, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QKeySequence, QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QPushButton,
-    QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
+    QInputDialog, QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from iris import __version__
@@ -30,9 +31,11 @@ from iris.ui.asset_model import AssetModel
 from iris.ui.backup import BackupDialog
 from iris.ui.boards import BoardDialog
 from iris.ui.controls import EmptyState, Footer, Header
+from iris.ui.drops import DropController
 from iris.ui.duplicates import DuplicateDialog
-from iris.ui.folders import FolderPanel
+from iris.ui.folders import FolderPanel, FolderPicker
 from iris.ui.grid import AssetGrid
+from iris.ui.import_feedback import describe_import
 from iris.ui.metadata import MetadataPanel
 from iris.ui.preview import Preview
 from iris.ui.search import SearchBar
@@ -100,6 +103,7 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._closing = False
         self._details = ""
+        self._retry_assets: tuple[Asset, ...] = ()
         self.model = AssetModel(self)
         self.preview = Preview(self, self.model)
         self.header = Header()
@@ -139,6 +143,7 @@ class MainWindow(QMainWindow):
         self.stack.setContentsMargins(14, 8, 14, 8)
         self.footer.hide()
         self.setCentralWidget(central)
+        self.drops = DropController(self)
 
         self.header.create.triggered.connect(lambda: self.choose_library(True))
         self.header.open.triggered.connect(lambda: self.choose_library(False))
@@ -522,6 +527,7 @@ class MainWindow(QMainWindow):
         self._busy = busy
         if busy:
             self.ai.cancel_suggestions()
+            self.drops.clear()
         # Imports and new palette matches can shift offsets while paging.
         self.model.paging_paused = batch
         self.header.setEnabled(not busy)
@@ -533,6 +539,8 @@ class MainWindow(QMainWindow):
         if busy:
             self.footer.detail.hide()
             self.footer.show()
+        else:
+            self.footer.detail.setVisible(bool(self._details))
 
     def open_library(self, root: Path, *, create: bool = False) -> None:
         if self._busy:
@@ -638,28 +646,32 @@ class MainWindow(QMainWindow):
             if path:
                 self.import_paths([path])
 
-    def _accept_copy(self, event: QDropEvent) -> bool:
-        if not self.model.library or self._busy or not event.possibleActions() & Qt.DropAction.CopyAction:
-            return False
-        if self.model.trashed or self.folders.smart.active:
-            return False
-        if self.childAt(event.position().toPoint()) in (self.folders.smart, self.folders.smart_new):
-            return False
-        urls = event.mimeData().urls()
-        if not urls or not all(u.isLocalFile() for u in urls):
-            return False
-        event.setDropAction(Qt.DropAction.CopyAction)
-        event.accept()
-        return True
-
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        self._accept_copy(event)
+        self.drops.enter(event)
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        self.drops.move(event)
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self.drops.leave(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
-        if self._accept_copy(event):
-            self.import_paths([url.toLocalFile() for url in event.mimeData().urls()])
+        self.drops.drop(event)
 
-    def import_paths(self, paths: list[str | Path]) -> None:
+    def add_dropped_assets(self, folder_id: UUID, ids: tuple[UUID, ...]) -> None:
+        if self._busy or not self.model.library or self.model.trashed or not ids:
+            return
+        self._assign(folder_id, ids)
+
+    def _assign(self, folder_id: UUID, ids: tuple[UUID, ...], *, retry: bool = False) -> None:
+        self._set_busy(True)
+        self.footer.message.setText("正在添加到文件夹…")
+        self.tasks.start(
+            ("assign", folder_id, len(ids), retry),
+            partial(self.folders.service.add_assets, folder_id, ids),
+        )
+
+    def import_paths(self, paths: list[str | Path], *, folder_id: UUID | None = None) -> None:
         if self._busy or not self.model.library or not paths:
             return
         self._set_busy(True, batch=True)
@@ -667,7 +679,7 @@ class MainWindow(QMainWindow):
         self.footer.message.setText("正在扫描文件…")
         self.tasks.start("import", partial(
             ImportService(self.model.library).import_paths, tuple(paths),
-            on_progress=self.progress.emit, cancel=self._stop,
+            on_progress=self.progress.emit, cancel=self._stop, folder_id=folder_id,
         ))
 
     def cancel_batch(self) -> None:
@@ -743,11 +755,55 @@ class MainWindow(QMainWindow):
             self._notice(error or f"{key[1]} {result} 张")
             self.refresh()
             return
-        if error:
-            self._notice(error)
+        if key == "create-retry-target":
+            if error:
+                self._notice(error, self._details, self._retry_assets)
+                self.refresh(reload=False)
+            elif isinstance(result, Folder):
+                self._assign(result.id, tuple(a.id for a in self._retry_assets), retry=True)
             return
-        if isinstance(key, tuple):
-            if key[0] == "edit":
+        if isinstance(key, tuple) and key[0] == "assign":
+            _, target, count, retry = key
+            if error:
+                if retry:
+                    self._notice(f"未能归类，{error}", self._details, self._retry_assets)
+                else:
+                    self._notice(error)
+                self.refresh(reload=False)
+            else:
+                self._notice(f"新增归类 {result}    已归类 {count - result}")
+                if retry:
+                    self._open_target(target)
+                else:
+                    self.refresh(reload=False)
+            return
+        if error:
+            if isinstance(key, tuple) and key[0] == "target":
+                self._notice(f"刷新目标失败，{error}", self._details, self._retry_assets)
+            else:
+                self._notice(error)
+            return
+        if key == "import" and isinstance(result, ImportReport):
+            self._report(result.results, cancelled=result.cancelled, targeted=result.folder_id is not None)
+            if result.folder_id is not None:
+                self._open_target(result.folder_id)
+            else:
+                self._reset_import_view()
+                self.folders.show_all()
+        elif isinstance(key, tuple):
+            if key[0] == "target":
+                folders, tags, smart = result
+                self._reset_import_view()
+                self.folders.populate(folders, reset=True)
+                self.search.set_tags(tags)
+                self.folders.smart.populate(smart)
+                if not self.folders.select_target(key[1]):
+                    self._notice(
+                        f"目标文件夹已失效    {self.footer.message.text()}",
+                        self._details, self._retry_assets,
+                    )
+                self.reload()
+            elif key[0] == "edit":
                 _, message, reload = key
                 self._notice(f"{message} {result} 张" if isinstance(result, int) else message)
                 self.refresh(reload=reload or self.folders.smart.active is not None)
@@ -783,66 +839,80 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.loading)
             self.model.load(library, self.model.order)
             self._report(recovered, recovery=True, purges=purges)
-        elif isinstance(result, ImportReport):
-            self._report(result.results, cancelled=result.cancelled)
+
+    def _reset_import_view(self) -> None:
+        with QSignalBlocker(self.ai):
             self.ai.clear_search()
-            self.ai.refresh()
-            self.search.reset(notify=False)
-            self.search.colors.refresh()
-            self.folders.show_all()
+        self.ai.refresh()
+        self.search.reset(notify=False)
+        self.search.colors.refresh()
+
+    def _open_target(self, folder_id: UUID) -> None:
+        self._set_busy(True)
+        self.tasks.start(("target", folder_id), partial(_navigation, self.model.library))
 
     def _report(
-        self, items: list[ImportResult] | tuple[ImportResult, ...], *,
-        recovery: bool = False, cancelled: bool = False,
-        purges: PurgeRecovery = PurgeRecovery(),
+        self, items: list[ImportResult] | tuple[ImportResult, ...], *, targeted: bool = False,
+        recovery: bool = False, cancelled: bool = False, purges: PurgeRecovery = PurgeRecovery(),
     ) -> None:
-        counts = Counter(item.status for item in items)
-        labels = {"imported": "已导入", "duplicate": "重复", "in_progress": "待处理",
-                  "failed": "失败", "recovered": "已恢复"}
-        parts = ["已取消"] if cancelled else []
-        if purges.finished:
-            parts.append(f"已补完永久删除 {purges.finished} 张")
-        if purges.retained:
-            parts.append(f"删除中断，已保留在回收站 {purges.retained} 张")
-        parts.extend(f"{title} {counts[key]}" for key, title in labels.items() if counts[key])
-        reasons = {
-            "invalid_source": "无效的来源文件", "invalid_image": "格式不支持或图片损坏",
-            "library_busy": "素材库正忙，请稍后重试", "copy_failed": "复制失败，请检查磁盘空间和权限",
-            "source_changed": "源文件已变更", "target_conflict": "已有原图与记录冲突",
-            "in_trash": "相同素材已在回收站，请先恢复",
-            "recovery_pending": "请在排除文件占用后重新打开素材库",
-            "missing_payload": "未找到暂存文件或原图", "staged_mismatch": "暂存文件校验失败",
-        }
-        lines = []
-        for item in items:
-            if item.status != "failed":
-                continue
-            name = item.source.name if item.source else item.operation.asset.image.name
-            lines.append(f"{name}    {reasons.get(item.error, '导入失败，请检查素材库')}")
-        summary = "    ".join(parts) if parts else ("" if recovery else "未找到可导入的文件")
-        self._notice(summary, "\n".join(lines))
+        report = describe_import(
+            items, targeted=targeted, recovery=recovery, cancelled=cancelled, purges=purges,
+        )
+        self._notice(report.message, report.details, report.retry)
 
-    def _notice(self, message: str, details: str = "") -> None:
+    def _notice(self, message: str, details: str = "", retry: tuple[Asset, ...] = ()) -> None:
         self.footer.message.setText(message)
         self.footer.message.setToolTip(message)
         self.footer.detail.setVisible(bool(details))
         self._details = details
+        self._retry_assets = retry
 
     def _show_details(self) -> None:
         dialog = QDialog(self)
         dialog.setWindowTitle("任务详情")
-        dialog.resize(520, 320)
+        dialog.resize(560, 350)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(self.footer.message.text()))
+        summary = QLabel(self.footer.message.text())
+        summary.setWordWrap(True)
+        summary.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(summary)
         details = QPlainTextEdit()
         details.setReadOnly(True)
         details.setPlainText(self._details)
         layout.addWidget(details)
+        actions = QHBoxLayout()
+        view, retry = 2, 3
+        if self._retry_assets:
+            preview = QPushButton("查看待归类素材")
+            preview.clicked.connect(lambda: dialog.done(view))
+            actions.addWidget(preview)
+            assign = QPushButton("重试归类…")
+            assign.setObjectName("primary")
+            assign.clicked.connect(lambda: dialog.done(retry))
+            actions.addWidget(assign)
+        actions.addStretch()
         close = QPushButton("关闭")
         close.clicked.connect(dialog.accept)
-        layout.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
-        dialog.exec()
+        actions.addWidget(close)
+        layout.addLayout(actions)
+        action = dialog.exec()
         dialog.deleteLater()
+        if action == view:
+            self.preview.show_assets(self._retry_assets)
+        elif action == retry:
+            if not self.folders.folders:
+                name, accepted = QInputDialog.getText(
+                    self, "新建文件夹并重试归类", "没有可用的文件夹，请输入新文件夹名称",
+                )
+                if accepted:
+                    self._set_busy(True)
+                    self.tasks.start("create-retry-target", partial(self.folders.service.create, name))
+                return
+            picker = FolderPicker(self, self.folders.folders, None)
+            picker.setWindowTitle(f"为 {len(self._retry_assets)} 张素材重新选择文件夹")
+            if picker.exec() and (folder := picker.tree.selected_folder()):
+                self._assign(folder.id, tuple(a.id for a in self._retry_assets), retry=True)
+            picker.deleteLater()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.backup_dialog is not None:

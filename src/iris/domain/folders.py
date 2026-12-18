@@ -8,6 +8,10 @@ from uuid import UUID
 from iris.domain.library import LibraryError
 
 
+class MissingFolderError(LibraryError):
+    """The selected folder no longer exists in this library."""
+
+
 @dataclass(frozen=True, slots=True)
 class Folder:
     id: UUID

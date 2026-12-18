@@ -166,7 +166,7 @@ class EmptyState(QWidget):
 
     def set_empty_folder(self) -> None:
         self.title.setText("此文件夹中还没有素材")
-        self.subtitle.setText("在全部素材中选图，点击「添加到文件夹」即可归类。")
+        self.subtitle.setText("拖入图片或目录，或从全部素材拖到左栏的文件夹。")
         self.primary.setText("浏览全部素材")
         self.primary.setIcon(icon("image", "#201b33"))
         self.secondary.hide()

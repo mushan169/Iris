@@ -104,6 +104,7 @@ def test_empty_library_and_older_schema_upgrade_copy_only(library: Library, tmp_
     assert service.restore(tmp_path / "zero", tmp_path / "clean").count == 0
     backup = service.create(library, tmp_path / "legacy").root
     with transaction(backup / "snapshot.db", write=True) as db:
+        db.execute("DROP TABLE import_targets")
         db.execute("DROP TABLE board_items")
         db.execute("DROP TABLE boards")
         db.execute("DROP TABLE smart_folders")

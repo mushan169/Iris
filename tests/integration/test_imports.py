@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, get_ident
+from uuid import UUID
 
 import pytest
 from PIL import Image
@@ -145,8 +146,10 @@ def test_changed_input_cannot_be_published(
 ) -> None:
     reserve = AssetService.prepare_import
 
-    def change_after_reservation(service: AssetService, path: Path) -> ImportReservation:
-        result = reserve(service, path)
+    def change_after_reservation(
+        service: AssetService, path: Path, *, folder_id: UUID | None = None,
+    ) -> ImportReservation:
+        result = reserve(service, path, folder_id=folder_id)
         path.write_bytes(b"changed")
         return result
 

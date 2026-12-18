@@ -95,6 +95,12 @@ class AssetModel(QAbstractListModel):
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self._items)
 
+    def flags(self, index: QModelIndex) -> Qt.ItemFlag:
+        flags = super().flags(index)
+        if index.isValid() and not self.trashed:
+            flags |= Qt.ItemFlag.ItemIsDragEnabled
+        return flags
+
     def canFetchMore(self, parent: QModelIndex = QModelIndex()) -> bool:
         return (
             not parent.isValid() and self.library is not None and not self.paging_paused

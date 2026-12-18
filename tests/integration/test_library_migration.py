@@ -58,6 +58,8 @@ def assert_schema(path: Path, library: Library, version: int) -> None:
             expected.add("asset_hashes")
         if version >= 9:
             expected.update(("smart_folders", "boards", "board_items"))
+        if version >= 10:
+            expected.add("import_targets")
         assert names == expected
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -67,7 +69,7 @@ def test_open_migrates_once_and_preserves_original_database(legacy_library: Libr
     manifest = (root / "library.json").read_bytes()
     assert legacy_library.format_version == 1
     assert LibraryService().open(root) == legacy_library
-    assert_schema(root / "library.db", legacy_library, 9)
+    assert_schema(root / "library.db", legacy_library, 10)
     (backup,) = (root / "backups").glob("*.db")
     assert_schema(backup, legacy_library, 1)
 
@@ -109,6 +111,8 @@ def test_open_rejects_mismatched_identity_before_migration(legacy_library: Libra
     "ALTER TABLE smart_folders RENAME COLUMN rule_json TO old_rule",
     "ALTER TABLE boards RENAME COLUMN name TO old_name",
     "ALTER TABLE board_items RENAME COLUMN scale TO old_scale",
+    "DROP TABLE import_targets",
+    "ALTER TABLE import_targets RENAME COLUMN folder_id TO old_folder",
 ])
 def test_invalid_schema_is_not_silently_recreated(tmp_path: Path, damage: str) -> None:
     root = LibraryService().create(tmp_path / "invalid.irislib").root
@@ -126,6 +130,7 @@ def test_invalid_schema_is_not_silently_recreated(tmp_path: Path, damage: str) -
     "step", [
         "_migrate_1_to_2", "_migrate_2_to_3", "_migrate_3_to_4", "_migrate_4_to_5",
         "_migrate_5_to_6", "_migrate_6_to_7", "_migrate_7_to_8", "_migrate_8_to_9",
+        "_migrate_9_to_10",
     ]
 )
 def test_failed_migration_rolls_back_and_retries_with_new_backup(
@@ -151,7 +156,7 @@ def test_failed_migration_rolls_back_and_retries_with_new_backup(
     original = first_backup.read_bytes()
 
     assert LibraryService().open(root) == legacy_library
-    assert_schema(root / "library.db", legacy_library, 9)
+    assert_schema(root / "library.db", legacy_library, 10)
     assert first_backup.read_bytes() == original
     (second_backup,) = set(backups.glob("*.db")) - {first_backup}
     assert_schema(second_backup, legacy_library, 1)
@@ -180,7 +185,7 @@ def seed_v6_vector(db: sqlite3.Connection, asset_id: UUID, timestamp: str) -> Em
     return vector
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 5, 6, 7, 8])
+@pytest.mark.parametrize("version", [2, 3, 4, 5, 6, 7, 8, 9])
 def test_upgrade_preserves_imported_image_and_backup(
     legacy_library: Library, tmp_path: Path, version: int
 ) -> None:
@@ -240,8 +245,11 @@ def test_upgrade_preserves_imported_image_and_backup(
             db.execute("INSERT INTO asset_hashes(asset_id, algorithm, digest) VALUES (?, ?, ?)",
                        (str(asset_id), "test-v1", bytes(range(8))))
 
+        if version >= 9:
+            database._migrate_8_to_9(db)
+
     library = LibraryService().open(root)
-    assert_schema(root / "library.db", library, 9)
+    assert_schema(root / "library.db", library, 10)
     with database.transaction(root / "library.db", write=False) as db:
         hashes = db.execute("SELECT asset_id, algorithm, digest FROM asset_hashes").fetchall()
         assert hashes == ([(str(asset_id), "test-v1", bytes(range(8)))] if version >= 8 else [])

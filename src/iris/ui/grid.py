@@ -1,10 +1,23 @@
 """A virtualised grid. Only painted cells request a pixmap."""
 
-from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPainterPath, QPen, QResizeEvent
-from PySide6.QtWidgets import QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from dataclasses import dataclass
+from uuid import UUID, uuid4
 
+from PySide6.QtCore import QMimeData, QModelIndex, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QDrag, QKeyEvent, QPainter, QPainterPath, QPen, QResizeEvent
+from PySide6.QtWidgets import QLabel, QListView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+
+from iris.domain.library import Library
 from iris.ui.asset_model import AssetModel
+
+ASSET_MIME = "application/x-iris-asset-selection"
+
+
+@dataclass(frozen=True, slots=True)
+class AssetDrag:
+    library: Library
+    ids: tuple[UUID, ...]
+    token: bytes
 
 
 class TileDelegate(QStyledItemDelegate):
@@ -63,13 +76,16 @@ class TileDelegate(QStyledItemDelegate):
 
 class AssetGrid(QListView):
     preview = Signal(int)
+    drag_finished = Signal()
 
     def __init__(self, model: AssetModel) -> None:
         super().__init__()
         self._width = 216
+        self.active_drag: AssetDrag | None = None
         self.setModel(model)
         self.setViewMode(QListView.ViewMode.IconMode)
         self.setMovement(QListView.Movement.Static)
+        self.setDragDropMode(QListView.DragDropMode.DragOnly)
         self.setAcceptDrops(False)
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
@@ -84,6 +100,32 @@ class AssetGrid(QListView):
         self.doubleClicked.connect(lambda index: self.preview.emit(index.row()))
         model.repaint_needed.connect(self.viewport().update)
         self.set_width(self._width)
+
+    def startDrag(self, supportedActions: Qt.DropAction) -> None:
+        model = self.model()
+        if (self.active_drag or not model.library or model.trashed or not self.isEnabled()
+                or not supportedActions & Qt.DropAction.CopyAction):
+            return
+        ids = tuple(model.asset(index.row()).id for index in self.selectedIndexes())
+        if not ids:
+            return
+        selection = AssetDrag(model.library, ids, uuid4().bytes)
+        # Only a single-use token leaves the grid. Never export paths or asset IDs.
+        mime = QMimeData()
+        mime.setData(ASSET_MIME, selection.token)
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        badge = QLabel(f"{len(ids)} 张素材")
+        badge.setStyleSheet("background: #bfadff; color: #241d3d; padding: 5px 10px; border-radius: 6px;")
+        badge.adjustSize()
+        drag.setPixmap(badge.grab())
+        drag.setHotSpot(QPoint(-12, -12))
+        self.active_drag = selection
+        try:
+            drag.exec(Qt.DropAction.CopyAction)
+        finally:
+            self.active_drag = None
+            self.drag_finished.emit()
 
     def set_width(self, width: int) -> None:
         self._width = width

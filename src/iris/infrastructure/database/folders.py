@@ -6,20 +6,22 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from uuid import UUID, uuid4
 
-from iris.domain.folders import Folder
+from iris.domain.folders import Folder, MissingFolderError
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
 
 
-def _require_folder(db: sqlite3.Connection, folder_id: UUID) -> None:
-    if not db.execute("SELECT 1 FROM folders WHERE id = ?", (str(folder_id),)).fetchone():
-        raise LibraryError("文件夹不存在，请刷新后重试。")
+def require_folder(db: sqlite3.Connection, folder_id: UUID) -> None:
+    if not isinstance(folder_id, UUID) or not db.execute(
+        "SELECT 1 FROM folders WHERE id = ?", (str(folder_id),)
+    ).fetchone():
+        raise MissingFolderError("文件夹不存在，请刷新后重试。")
 
 
 def _parent(db: sqlite3.Connection, parent_id: UUID | None) -> str | None:
     if parent_id is None:
         return None
-    _require_folder(db, parent_id)
+    require_folder(db, parent_id)
     return str(parent_id)
 
 
@@ -75,7 +77,7 @@ class SQLiteFolderRepository(LibraryRepository):
 
     def rename(self, folder_id: UUID, name: str) -> None:
         with self._edit() as db:
-            _require_folder(db, folder_id)
+            require_folder(db, folder_id)
             db.execute(
                 "UPDATE folders SET name = ?, name_key = ? WHERE id = ?",
                 (name, name.casefold(), str(folder_id)),
@@ -83,7 +85,7 @@ class SQLiteFolderRepository(LibraryRepository):
 
     def move(self, folder_id: UUID, parent_id: UUID | None) -> None:
         with self._edit() as db:
-            _require_folder(db, folder_id)
+            require_folder(db, folder_id)
             db.execute(
                 "UPDATE folders SET parent_id = ? WHERE id = ?",
                 (_parent(db, parent_id), str(folder_id)),
@@ -91,7 +93,7 @@ class SQLiteFolderRepository(LibraryRepository):
 
     def delete(self, folder_id: UUID) -> None:
         with self._connect(write=True) as db:
-            _require_folder(db, folder_id)
+            require_folder(db, folder_id)
             key = (str(folder_id),)
             if db.execute("SELECT 1 FROM folders WHERE parent_id = ?", key).fetchone():
                 raise LibraryError("请先移走或删除子文件夹。")
@@ -105,7 +107,7 @@ class SQLiteFolderRepository(LibraryRepository):
         )
         changed = 0
         with self._connect(write=True) as db:
-            _require_folder(db, folder_id)
+            require_folder(db, folder_id)
             for asset_id in asset_ids:
                 if not db.execute(
                     "SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL",
@@ -113,4 +115,12 @@ class SQLiteFolderRepository(LibraryRepository):
                 ).fetchone():
                     raise LibraryError("素材不存在或尚未完成导入，本次归类操作已取消。")
                 changed += db.execute(statement, (str(folder_id), str(asset_id))).rowcount
+                if add:
+                    # An explicit assignment also resolves a previously lost import target.
+                    db.execute("""
+                        DELETE FROM import_targets WHERE EXISTS (
+                            SELECT 1 FROM file_operations o WHERE o.id = import_targets.operation_id
+                                AND o.asset_id = ? AND o.state = 'completed'
+                        )
+                    """, (str(asset_id),))
         return changed

@@ -24,10 +24,10 @@ class AssetService:
     def inspect(source: str | Path) -> ImageInfo:
         return inspect_image(Path(source))
 
-    def prepare_import(self, source: str | Path) -> ImportReservation:
+    def prepare_import(self, source: str | Path, *, folder_id: UUID | None = None) -> ImportReservation:
         """Reserve one import per digest, without copying or modifying the source."""
         image = self.inspect(source)
-        result = self._repository.reserve(image)
+        result = self._repository.reserve(image, folder_id)
         if result.status == "duplicate":
             self._verify_original(result.operation)
         return result
@@ -62,6 +62,9 @@ class AssetService:
 
     def pending_imports(self) -> list[ImportOperation]:
         return self._repository.pending_imports()
+
+    def unassigned_imports(self) -> list[ImportOperation]:
+        return self._repository.unassigned_imports()
 
     def get_asset(self, asset_id: UUID, *, trashed: bool = False) -> Asset | None:
         return self._repository.get_asset(asset_id, trashed=trashed)

@@ -1,0 +1,389 @@
+"""Qt folder drops, actual worker imports and persistent memberships on disposable libraries."""
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from threading import Event, get_ident
+from uuid import UUID
+
+import pytest
+from PIL import Image
+
+pytest.importorskip("PySide6")
+from PySide6.QtCore import QEventLoop, QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtGui import QDrag, QDragEnterEvent, QDropEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QInputDialog, QPlainTextEdit, QPushButton, QWidget
+
+from iris.domain.assets import ImportOperation
+from iris.domain.library import Library
+from iris.services import (
+    AssetQuery, AssetService, FolderService, ImportResult, ImportService, LibraryService,
+    MetadataPatch, MetadataService, SmartFolderService, TrashService,
+)
+from iris.services import imports
+from iris.ui.folders import FolderPicker
+from iris.ui.main_window import MainWindow
+
+
+def wait_for(ready: Callable[[], bool]) -> None:
+    loop = QEventLoop()
+    timer, timeout = QTimer(), QTimer()
+    timer.timeout.connect(lambda: loop.quit() if ready() else None)
+    timeout.timeout.connect(loop.quit)
+    timer.start(10)
+    timeout.start(10000)
+    loop.exec()
+    timer.stop()
+    timeout.stop()
+    assert ready()
+
+
+@pytest.fixture
+def window() -> Iterator[MainWindow]:
+    app = QApplication.instance() or QApplication(["Iris", "-platform", "offscreen"])
+    app.setQuitOnLastWindowClosed(False)
+    browser = MainWindow()
+    browser.show()
+    try:
+        yield browser
+    finally:
+        browser.close()
+        wait_for(lambda: not browser.isVisible())
+        browser.deleteLater()
+        app.processEvents()
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> Library:
+    return LibraryService().create(tmp_path / "绘画参考.irislib")
+
+
+def picture(path: Path, color: str) -> Path:
+    with Image.new("RGB", (36, 32), color) as image:
+        image.save(path)
+    return path
+
+
+def open_library(window: MainWindow, library: Library) -> None:
+    window.open_library(library.root)
+    wait_for(lambda: not window._busy and window.model.library == library
+             and window.stack.currentWidget() is not window.loading)
+
+
+def row_point(window: MainWindow, folder_id: UUID) -> QPoint:
+    tree = window.folders.tree
+    rect = tree.visualItemRect(tree.items[folder_id])
+    assert rect.isValid() and tree.viewport().rect().contains(rect.center())
+    return tree.viewport().mapTo(window, rect.center())
+
+
+def drop_files(window: MainWindow, point: QPoint, *paths: Path, accepted: bool = True) -> None:
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+    args = (QPointF(point), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(window, QDragEnterEvent(*args))
+    drop = QDropEvent(*args)
+    QApplication.sendEvent(window, drop)
+    assert drop.isAccepted() == accepted
+    if accepted:
+        assert drop.dropAction() == Qt.DropAction.CopyAction
+
+
+def test_drop_directory_and_duplicate_then_repeat_on_filtered_grid(
+    window: MainWindow, library: Library, tmp_path: Path,
+) -> None:
+    folders = FolderService(library)
+    composition = folders.create("构图")
+    scenes = folders.create("场景")
+    light = folders.create("光影", scenes.id)
+    existing = picture(tmp_path / "原图.png", "teal")
+    old = ImportService(library).import_file(existing).operation.asset
+    folders.add_assets(composition.id, [old.id])
+    metadata = MetadataService(library)
+    metadata.update([old.id], MetadataPatch(add_tags=("剪影",), source_url="画册", rating=4))
+    before = metadata.read([old.id])
+    directory = tmp_path / "拖入"
+    (directory / "子目录").mkdir(parents=True)
+    fresh = picture(directory / "子目录" / "海岸.png", "orange")
+    open_library(window, library)
+    tree = window.folders.tree
+    tree.setCurrentItem(tree.items[composition.id])
+    wait_for(lambda: window.model.folder_id == composition.id and window.model.rowCount() == 1)
+    window.search.rating.setCurrentIndex(window.search.rating.findData(4))
+    wait_for(lambda: window.model.query.rating == 4 and window.model.rowCount() == 1)
+    # Supply a ranking without downloading or loading any model.
+    window.ai.source = "海岸"
+    window.ai.results.emit(((old, 0.9),))
+    assert window.model.ranked
+    drop_files(window, row_point(window, light.id), existing, directory)
+    wait_for(lambda: not window._busy and window.model.folder_id == light.id and window.model.rowCount() == 2)
+    assert window.folders.folder_id == light.id
+    assert not window.search.query().active and not window.model.ranked and window.ai.source is None
+    assert tree.items[scenes.id].text(1) == "0" and tree.items[composition.id].text(1) == "1"
+    assert tree.items[light.id].text(1) == "2"
+    assert "新导入 1" in window.footer.message.text() and "复用 1" in window.footer.message.text()
+    window.search.text.setText("原图")
+    wait_for(lambda: window.model.rowCount() == 1 and window.model.query.text == "原图")
+    grid = window.grid.viewport()
+    drop_files(window, grid.mapTo(window, grid.rect().center()), existing, fresh)
+    wait_for(lambda: not window._busy and window.model.rowCount() == 2)
+    assert window.model.folder_id == light.id and not window.search.query().active
+    assert "已归类 2" in window.footer.message.text()
+    assert metadata.read([old.id]) == before
+    reopened = AssetService(LibraryService().open(library.root))
+    assert reopened.list_assets().total == 2
+    assert reopened.list_assets(folder_id=composition.id).items == (old,)
+    assert {item.image.name for item in reopened.list_assets(folder_id=light.id).items} == {
+        existing.name, fresh.name,
+    }
+
+
+def test_drop_on_empty_folder_reports_damage_and_trashed_duplicate(
+    window: MainWindow, library: Library, tmp_path: Path,
+) -> None:
+    folder = FolderService(library).create("光影")
+    trashed = picture(tmp_path / "旧稿.png", "orange")
+    asset = ImportService(library).import_file(trashed).operation.asset
+    TrashService(library).move_to_trash([asset.id])
+    broken = tmp_path / "损坏.jpg"
+    broken.write_bytes(b"broken")
+    fresh = picture(tmp_path / "新稿.png", "red")
+    open_library(window, library)
+    tree = window.folders.tree
+    tree.setCurrentItem(tree.items[folder.id])
+    wait_for(lambda: window.model.folder_id == folder.id and window.empty.isVisible())
+    drop_files(window, window.empty.mapTo(window, window.empty.rect().center()), broken, trashed, fresh)
+    wait_for(lambda: not window._busy and window.model.rowCount() == 1)
+    assert window.model.folder_id == folder.id and window.model.asset(0).image.name == fresh.name
+    assert window.footer.detail.isVisible() and "失败 2" in window.footer.message.text()
+    assert broken.name in window._details and trashed.name in window._details and "先恢复" in window._details
+    assert tree.items[folder.id].text(1) == "1" and AssetService(library).list_assets(trashed=True).total == 1
+
+
+@pytest.mark.parametrize("trash", [False, True])
+def test_drop_on_smart_or_trash_view_does_not_fall_back_to_import(
+    window: MainWindow, library: Library, tmp_path: Path, trash: bool,
+) -> None:
+    target = FolderService(library).create("光影")
+    rule = SmartFolderService(library).create("高分", AssetQuery(rating=5), folder_id=target.id)
+    source = picture(tmp_path / "剪影.png", "teal")
+    open_library(window, library)
+    if trash:
+        window.folders.trash.click()
+        wait_for(lambda: window.model.trashed and window.empty.isVisible())
+    else:
+        window.folders.smart.opened.emit(rule)
+        wait_for(lambda: window.folders.smart.active == rule and window.empty.isVisible())
+    drop_files(window, window.empty.mapTo(window, window.empty.rect().center()), source, accepted=False)
+    assert not window._busy and AssetService(library).list_assets().total == 0
+    all_assets = window.folders.all_assets
+    drop_files(window, all_assets.mapTo(window, all_assets.rect().center()), source)
+    wait_for(lambda: not window._busy and window.model.rowCount() == 1)
+    assert window.folders.all_assets.isChecked() and window.model.folder_id is None
+    assert not window.model.trashed and not window.search.query().active
+    assert window.folders.tree.items[target.id].text(1) == "0"
+
+
+def test_cancelling_targeted_batch_preserves_already_filed_original(
+    window: MainWindow, library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = FolderService(library).create("光影")
+    first = picture(tmp_path / "1.png", "red")
+    second = picture(tmp_path / "2.png", "blue")
+    open_library(window, library)
+    entered, resume = Event(), Event()
+    original = ImportService.import_file
+    workers = []
+
+    def pause(service: ImportService, path: Path, *, cancel: Event, folder_id: UUID) -> ImportResult:
+        workers.append((get_ident(), folder_id))
+        result = original(service, path, folder_id=folder_id, cancel=cancel)
+        entered.set()
+        assert resume.wait(10)
+        return result
+
+    monkeypatch.setattr(ImportService, "import_file", pause)
+    drop_files(window, row_point(window, target.id), first, second)
+    try:
+        wait_for(entered.is_set)
+        assert window.footer.cancel.isVisible()
+        window.footer.cancel.click()
+    finally:
+        resume.set()
+    wait_for(lambda: not window._busy and window.model.rowCount() == 1)
+    assert len(workers) == 1 and workers[0][0] != get_ident() and workers[0][1] == target.id
+    assert "已取消" in window.footer.message.text()
+    assert window.model.folder_id == target.id and window.model.asset(0).image.name == first.name
+    assert window.folders.tree.items[target.id].text(1) == "1"
+    assert AssetService(library).list_assets().total == 1
+
+
+def test_grid_multi_selection_adds_to_multiple_folders_without_scrolling_or_moving(
+    window: MainWindow, library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folders = FolderService(library)
+    origin, light, color = [folders.create(name) for name in ("构图", "光影", "配色")]
+    sources = [picture(tmp_path / f"{i}.png", f"#{i:06x}") for i in range(15)]
+    imported = ImportService(library).import_paths(sources)
+    folders.add_assets(origin.id, [result.operation.asset.id for result in imported.results])
+    open_library(window, library)
+    tree, grid = window.folders.tree, window.grid
+    tree.setCurrentItem(tree.items[origin.id])
+    wait_for(lambda: window.model.folder_id == origin.id and window.model.rowCount() == len(sources))
+    grid.scrollToBottom()
+    wait_for(lambda: grid.verticalScrollBar().value() > 0)
+    for row, modifier in [(13, Qt.KeyboardModifier.NoModifier), (14, Qt.KeyboardModifier.ControlModifier)]:
+        point = grid.visualRect(window.model.index(row)).center()
+        QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, modifier, point)
+    selected, offset = set(window._selected_ids()), grid.verticalScrollBar().value()
+    assert len(selected) == 2
+
+    class Enter(QDragEnterEvent):
+        def source(self) -> QWidget:
+            return grid
+
+    class Drop(QDropEvent):
+        def source(self) -> QWidget:
+            return grid
+
+    # Exercise the grid's drag generation and the receiver, substituting only the OS drag loop.
+    def deliver(drag: QDrag, *actions: object) -> Qt.DropAction:
+        args = (QPointF(row_point(window, target.id)), Qt.DropAction.CopyAction, drag.mimeData(),
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        window.dragEnterEvent(Enter(*args))
+        event = Drop(*args)
+        window.dropEvent(event)
+        assert event.isAccepted()
+        return event.dropAction()
+
+    monkeypatch.setattr(QDrag, "exec", deliver)
+    for target in (light, light, color):
+        grid.startDrag(Qt.DropAction.CopyAction)
+        wait_for(lambda: not window._busy and tree.items[target.id].text(1) == "2")
+        assert window.model.folder_id == origin.id and set(window._selected_ids()) == selected
+        assert grid.verticalScrollBar().value() == offset
+        assert {asset.id for asset in AssetService(library).list_assets(folder_id=target.id).items} == selected
+    assert tree.items[origin.id].text(1) == str(len(sources))
+    assert AssetService(library).list_assets().total == len(sources)
+
+
+def test_stale_tree_item_rejects_import_into_a_same_named_replacement(
+    window: MainWindow, library: Library, tmp_path: Path,
+) -> None:
+    folders = FolderService(library)
+    original = folders.create("光影")
+    open_library(window, library)
+    folders.delete(original.id)
+    replacement = folders.create(original.name)
+    drop_files(window, row_point(window, original.id), picture(tmp_path / "画稿.png", "khaki"))
+    wait_for(lambda: not window._busy)
+    assert "失败 1" in window.footer.message.text() and "文件夹" in window._details
+    assert AssetService(library).list_assets().total == 0
+    assert AssetService(library).list_assets(folder_id=replacement.id).total == 0
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_removed_destination_requires_explicit_reassignment_without_source_file(
+    window: MainWindow, library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen: bool,
+) -> None:
+    folders = FolderService(library)
+    original = folders.create("光影")
+    source = picture(tmp_path / "画稿.png", "orange")
+    publish = imports.publish_original
+
+    def remove_target(current: Library, operation: ImportOperation) -> None:
+        publish(current, operation)
+        folders.delete(original.id)
+        folders.create(original.name)
+
+    monkeypatch.setattr(imports, "publish_original", remove_target)
+    open_library(window, library)
+    drop_files(window, row_point(window, original.id), source)
+    wait_for(lambda: not window._busy and window.footer.detail.isVisible())
+    source.rename(tmp_path / "移动后的画稿.png")
+    if reopen:
+        open_library(window, library)
+    replacement, = folders.list_folders()
+    assert replacement.id != original.id and replacement.asset_count == 0
+    assert "已入库，未加入目标文件夹" in window._details
+    asset, = AssetService(library).list_assets().items
+    opened = []
+
+    def choose() -> None:
+        picker = QApplication.activeModalWidget()
+        if isinstance(picker, FolderPicker) and replacement.id in picker.tree.items:
+            picker.tree.setCurrentItem(picker.tree.items[replacement.id])
+            opened.append(replacement.id)
+            picker.confirm.click()
+        elif picker:
+            picker.close()
+
+    def details_action(text: str) -> None:
+        dialog = QApplication.activeModalWidget()
+        button = next((b for b in dialog.findChildren(QPushButton) if b.text() == text), None)
+        details = dialog.findChild(QPlainTextEdit)
+        if not button or not details or source.name not in details.toPlainText():
+            dialog.close()
+            return
+        if text == "重试归类…":
+            QTimer.singleShot(0, choose)
+        button.click()
+
+    # The outstanding asset may be absent from the current grid.
+    window.search.text.setText("无匹配结果")
+    wait_for(lambda: window.empty.isVisible() and window.model.query.active)
+    QTimer.singleShot(0, lambda: details_action("查看待归类素材"))
+    window.footer.detail.click()
+    viewer = window.preview
+    wait_for(lambda: viewer.isVisible() and viewer.actual.isEnabled())
+    assert viewer.title.text() == source.name and not viewer.next.isEnabled()
+    QTest.keyClick(viewer, Qt.Key.Key_Escape)
+    assert not viewer.isVisible() and window.footer.detail.isVisible() and window.model.query.active
+    QTimer.singleShot(0, lambda: details_action("重试归类…"))
+    window.footer.detail.click()
+    wait_for(lambda: not window._busy and window.model.folder_id == replacement.id
+             and window.model.rowCount() == 1)
+    assert opened == [replacement.id] and not window.model.query.active
+    assert window.folders.tree.items[replacement.id].text(1) == "1"
+    unresolved = []
+    reopened = LibraryService().open(library.root, on_recovery=unresolved.append)
+    assert not unresolved
+    assert AssetService(reopened).list_assets(folder_id=replacement.id).items == (asset,)
+    assert AssetService(reopened).list_assets().total == 1
+
+
+def test_can_create_a_retry_target_when_last_folder_disappeared(
+    window: MainWindow, library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folders = FolderService(library)
+    original = folders.create("原文件夹")
+    publish = imports.publish_original
+
+    def remove_last(current: Library, operation: ImportOperation) -> None:
+        publish(current, operation)
+        folders.delete(original.id)
+
+    monkeypatch.setattr(imports, "publish_original", remove_last)
+    open_library(window, library)
+    source = picture(tmp_path / "人物.png", "purple")
+    drop_files(window, row_point(window, original.id), source)
+    wait_for(lambda: not window._busy and window.footer.detail.isVisible())
+    assert not window.folders.folders
+    source.unlink()
+
+    def retry() -> None:
+        dialog = QApplication.activeModalWidget()
+        button = next(b for b in dialog.findChildren(QPushButton) if "重试归类" in b.text())
+        button.click()
+
+    for name, accepted in (("", False), ("人物参考", True)):
+        monkeypatch.setattr(QInputDialog, "getText", lambda *args: (name, accepted))
+        QTimer.singleShot(0, retry)
+        window.footer.detail.click()
+        if not accepted:
+            assert not folders.list_folders() and window.footer.detail.isVisible()
+    wait_for(lambda: not window._busy and window.model.folder_id and window.model.rowCount() == 1)
+    target, = folders.list_folders()
+    assert target.name == "人物参考" and target.id == window.model.folder_id and target.asset_count == 1
+    assert not AssetService(library).unassigned_imports()

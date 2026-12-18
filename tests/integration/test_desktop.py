@@ -5,6 +5,7 @@ import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from threading import Event, get_ident
+from uuid import UUID
 
 import pytest
 from PIL import Image
@@ -74,7 +75,8 @@ def test_desktop_create_drop_select_preview_and_sort(
     files[2].write_bytes(b"broken")
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(p)) for p in [*files, files[0]]])
-    args = (QPointF(200, 180), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+    center = window.empty.mapTo(window, window.empty.rect().center())
+    args = (QPointF(center), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
             Qt.KeyboardModifier.NoModifier)
     move = QDragEnterEvent(args[0], Qt.DropAction.MoveAction, *args[2:])
     QApplication.sendEvent(window, move)
@@ -217,8 +219,10 @@ def test_desktop_cancel_keeps_first_file_and_skips_the_rest(
     started, resume = Event(), Event()
     original = ImportService.import_file
 
-    def pause(service: ImportService, path: Path, *, cancel: Event) -> ImportResult:
-        result = original(service, path, cancel=cancel)
+    def pause(
+        service: ImportService, path: Path, *, cancel: Event, folder_id: UUID | None = None,
+    ) -> ImportResult:
+        result = original(service, path, cancel=cancel, folder_id=folder_id)
         started.set()
         assert resume.wait(10)
         return result

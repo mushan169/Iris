@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -286,6 +286,17 @@ def _migrate_8_to_9(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 9")
 
 
+def _migrate_9_to_10(connection: sqlite3.Connection) -> None:
+    # A removed folder must leave its UUID behind for recovery and explicit reassignment.
+    connection.execute("""
+        CREATE TABLE import_targets (
+            operation_id TEXT PRIMARY KEY NOT NULL REFERENCES file_operations(id) ON DELETE CASCADE,
+            folder_id TEXT NOT NULL CHECK (typeof(folder_id) = 'text' AND length(folder_id) = 36)
+        ) WITHOUT ROWID
+    """)
+    connection.execute("PRAGMA user_version = 10")
+
+
 def _upgrade(connection: sqlite3.Connection, version: int) -> None:
     if version == 1:
         _migrate_1_to_2(connection)
@@ -303,6 +314,8 @@ def _upgrade(connection: sqlite3.Connection, version: int) -> None:
         _migrate_7_to_8(connection)
     if version <= 8:
         _migrate_8_to_9(connection)
+    if version <= 9:
+        _migrate_9_to_10(connection)
 
 
 def initial_database(library_id: UUID) -> bytes:
@@ -348,6 +361,8 @@ def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: b
         raise LibraryError("素材库缺少感知哈希表。")
     if version >= 9 and not {"smart_folders", "boards", "board_items"} <= tables:
         raise LibraryError("素材库缺少智能文件夹或参考板数据表。")
+    if version >= 10 and "import_targets" not in tables:
+        raise LibraryError("素材库缺少导入目标记录表。")
     return version
 
 
@@ -396,6 +411,13 @@ def inspect_database(path: Path, library_id: UUID, *, full: bool = False) -> int
 
             verify_smart_folder_tables(db)
             verify_board_tables(db)
+        if version >= 10:
+            for folder_id, state in db.execute("""
+                SELECT t.folder_id, o.state FROM import_targets t
+                JOIN file_operations o ON o.id = t.operation_id
+            """):
+                if state == "failed" or not isinstance(folder_id, str) or str(UUID(folder_id)) != folder_id:
+                    raise LibraryError("导入目标记录无效。")
         if version >= 3 and db.execute("""
             WITH RECURSIVE tree(id) AS (
                 SELECT id FROM folders WHERE parent_id IS NULL

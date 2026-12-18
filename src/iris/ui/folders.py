@@ -274,6 +274,23 @@ class FolderPanel(QWidget):
     def show_all(self) -> None:
         self._show_scope(trashed=False)
 
+    def select_target(self, folder_id: UUID) -> bool:
+        """Select only the captured UUID after refreshing the folder tree."""
+        item = self.tree.items.get(folder_id)
+        self.in_trash = False
+        self.smart.set_active(None)
+        with QSignalBlocker(self.tree):
+            self.tree.setCurrentItem(item)
+            if item is not None:
+                parent = item.parent()
+                while parent is not None:
+                    parent.setExpanded(True)
+                    parent = parent.parent()
+                self.tree.scrollToItem(item)
+                self.tree.reveal_current()
+        self.update_actions()
+        return item is not None
+
     def show_trash(self) -> None:
         self._show_scope(trashed=True)
 

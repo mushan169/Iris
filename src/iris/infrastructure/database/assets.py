@@ -10,6 +10,7 @@ from iris.domain.assets import (
 )
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
+from iris.infrastructure.database.folders import require_folder
 from iris.infrastructure.database.search import asset_filter, fold_text
 
 # Keep user notes out of grid, import journal and thumbnail reads.
@@ -19,8 +20,9 @@ _COLUMNS = (
 )
 _OPERATIONS = f"""
     SELECT {_COLUMNS}, o.id AS operation_id, o.staged_path, o.target_path, o.state, o.error,
-           o.updated_at
+           o.updated_at, t.folder_id
     FROM file_operations AS o JOIN assets AS a ON a.id = o.asset_id
+    LEFT JOIN import_targets AS t ON t.operation_id = o.id
 """
 
 
@@ -51,6 +53,7 @@ def _operation(row: sqlite3.Row) -> ImportOperation:
         state=row["state"],
         error=row["error"],
         updated_at=datetime.fromisoformat(row["updated_at"]),
+        folder_id=UUID(row["folder_id"]) if row["folder_id"] is not None else None,
     )
     if (
         row["staged_path"] != operation.staged_path.as_posix()
@@ -97,7 +100,7 @@ class SQLiteAssetRepository(LibraryRepository):
             )
             return AssetPage(tuple(_asset(row) for row in rows), total)
 
-    def reserve(self, image: ImageInfo) -> ImportReservation:
+    def reserve(self, image: ImageInfo, folder_id: UUID | None = None) -> ImportReservation:
         with self._connect(write=True) as db:
             # BEGIN IMMEDIATE serializes the decision and both inserts across writers.
             row = db.execute(
@@ -136,7 +139,9 @@ class SQLiteAssetRepository(LibraryRepository):
                 if asset.imported_at is not None:
                     raise LibraryError("已导入素材缺少完成记录。")
 
-            operation = ImportOperation(uuid4(), asset, "pending", None, now)
+            if folder_id is not None:
+                require_folder(db, folder_id)
+            operation = ImportOperation(uuid4(), asset, "pending", None, now, folder_id)
             db.execute(
                 """
                 INSERT INTO file_operations (id, kind, asset_id, staged_path, target_path,
@@ -148,6 +153,11 @@ class SQLiteAssetRepository(LibraryRepository):
                     operation.target_path.as_posix(), now.isoformat(),
                 ),
             )
+            if folder_id is not None:
+                db.execute(
+                    "INSERT INTO import_targets(operation_id, folder_id) VALUES (?, ?)",
+                    (str(operation.id), str(folder_id)),
+                )
             return ImportReservation("reserved", operation)
 
     def get_operation(self, operation_id: UUID) -> ImportOperation:
@@ -157,6 +167,14 @@ class SQLiteAssetRepository(LibraryRepository):
     def pending_imports(self) -> list[ImportOperation]:
         with self._connect() as db:
             rows = db.execute(_OPERATIONS + " WHERE o.state = 'pending' ORDER BY o.updated_at, o.id")
+            return [_operation(row) for row in rows]
+
+    def unassigned_imports(self) -> list[ImportOperation]:
+        with self._connect() as db:
+            rows = db.execute(_OPERATIONS + """
+                WHERE t.operation_id IS NOT NULL AND o.state = 'completed'
+                AND a.deleted_at IS NULL ORDER BY o.updated_at, o.id
+            """)
             return [_operation(row) for row in rows]
 
     def finish(self, operation: ImportOperation, error: str | None) -> ImportOperation:
@@ -177,6 +195,14 @@ class SQLiteAssetRepository(LibraryRepository):
                     "UPDATE assets SET imported_at = ? WHERE id = ?",
                     (now, str(current.asset.id)),
                 )
+            if current.folder_id is not None:
+                # Publication, membership and journal cleanup share one commit. If the
+                # original UUID disappeared, keep the intent for a user-selected retry.
+                if state == "failed" or db.execute("""
+                    INSERT INTO asset_folders(asset_id, folder_id)
+                    SELECT ?, id FROM folders WHERE id = ?
+                """, (str(current.asset.id), str(current.folder_id))).rowcount:
+                    db.execute("DELETE FROM import_targets WHERE operation_id = ?", (str(current.id),))
             return _get_operation(db, operation.id)
 
     def get_asset(self, asset_id: UUID, *, trashed: bool = False) -> Asset | None:

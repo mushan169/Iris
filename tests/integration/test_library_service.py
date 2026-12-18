@@ -43,7 +43,7 @@ def test_create_and_reopen_library(tmp_path: Path) -> None:
     assert manifest["format_version"] == 1
     uri = (root / "library.db").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (9,)
+        assert db.execute("PRAGMA user_version").fetchone() == (10,)
         rows = db.execute("SELECT library_id FROM library_metadata").fetchall()
         assert rows == [(str(library.id),)]
     assert LibraryService().open(root) == library

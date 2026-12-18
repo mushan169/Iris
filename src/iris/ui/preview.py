@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from iris.domain.assets import Asset
 from iris.services import ImageService, Raster
 from iris.ui.asset_model import AssetModel
 from iris.ui.style import icon
@@ -61,6 +62,7 @@ class Preview(QDialog):
         self.resize(980, 700)
         self.setMinimumSize(620, 350)
         self.model = model
+        self._review: tuple[Asset, ...] = ()
         self.row = -1
         self._request = 0
         self.tasks = Tasks(self)
@@ -109,8 +111,18 @@ class Preview(QDialog):
         layout.addLayout(controls)
         QShortcut(QKeySequence("Left"), self, activated=self.previous.click)
         QShortcut(QKeySequence("Right"), self, activated=self.next.click)
-        self.finished.connect(self._clear)
+        self.finished.connect(self._end_review)
         self.model.page_loaded.connect(self._navigation)
+
+    def _end_review(self) -> None:
+        self._review = ()
+        self._clear()
+
+    def show_assets(self, assets: tuple[Asset, ...]) -> None:
+        """Review unassigned imports independently of the grid's filters and paging."""
+        if assets:
+            self._review = assets
+            self.show_row(0)
 
     def _clear(self) -> None:
         self._request += 1
@@ -120,22 +132,23 @@ class Preview(QDialog):
 
     def _navigation(self) -> None:
         self.previous.setEnabled(self.row > 0)
-        self.next.setEnabled(0 <= self.row < self.model.rowCount() - 1)
+        count = len(self._review) or self.model.rowCount()
+        self.next.setEnabled(0 <= self.row < count - 1)
 
     def show_row(self, row: int) -> None:
-        if not self.model.library or not 0 <= row < self.model.rowCount():
+        if not self.model.library or not 0 <= row < (len(self._review) or self.model.rowCount()):
             return
         self._clear()
         self.row = row
         self._navigation()
-        if row + 1 == self.model.rowCount() and self.model.canFetchMore():
+        if not self._review and row + 1 == self.model.rowCount() and self.model.canFetchMore():
             self.model.fetchMore()
-        asset = self.model.asset(row)
+        asset = self._review[row] if self._review else self.model.asset(row)
         self.setWindowTitle(f"{asset.image.name}  ·  Iris")
         self.title.setText(self.title.fontMetrics().elidedText(
             asset.image.name, Qt.TextElideMode.ElideMiddle, self.width() - 280
         ))
-        self.info.setText(f"{asset.image.format}    {row + 1} / {self.model.total}")
+        self.info.setText(f"{asset.image.format}    {row + 1} / {len(self._review) or self.model.total}")
         self.message.setText("正在读取原图…")
         self.stack.setCurrentWidget(self.message)
         self.scale_label.clear()
@@ -143,7 +156,7 @@ class Preview(QDialog):
         self.fit.setEnabled(False)
         if not self.isVisible():
             self.open()
-        service = ImageService(self.model.library, trashed=self.model.trashed)
+        service = ImageService(self.model.library, trashed=not self._review and self.model.trashed)
         self.tasks.start(self._request, partial(service.preview, asset.id))
 
     @Slot(object, object, str)
