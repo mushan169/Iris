@@ -25,6 +25,7 @@
 | [迭代路线](docs/roadmap.md) | 16 周参考路线、里程碑和任务 |
 | [开发日志](docs/development_log.md) | 已完成、未验证、下一步 |
 | [M1 验收报告](docs/benchmarks/m1-05.md) | 千张导入、网格遍历、进程重启和整库移动的实测结果 |
+| [M3 检索评测](docs/benchmarks/m3-05.md) | 216 张合成插画的中英文查询、以图搜图、标签对照、延迟与资源占用 |
 | [决策记录](docs/decisions/0001-baseline.md) | 当前架构选择及权衡 |
 | [AGENTS.md](AGENTS.md) | Codex / AI 编程协作约束 |
 | [软著准备](docs/copyright/README.md) | 证据留存和材料规划 |
@@ -278,4 +279,4 @@ with TemporaryDirectory() as folder:
 
 在项目根目录运行 `python -X utf8 -m scripts.benchmark_m1` 可复现 M1 完整验收。脚本只处理临时生成的数据。小样本与结果说明见[开发辅助脚本](scripts/README.md)。
 
-下一任务 M3-05 将评测固定测试集上的检索质量与延迟。详见[迭代路线](docs/roadmap.md)。
+M3-05 已完成[固定插画集评测](docs/benchmarks/m3-05.md)。可按[复现说明](experiments/model_benchmark/README.md)复核分数或在本地重跑。下一任务为 M4-01 色板提取与颜色检索，详见[迭代路线](docs/roadmap.md)。

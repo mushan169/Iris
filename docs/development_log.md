@@ -467,3 +467,29 @@ Windows 11、Python 3.12.16。`git pull --ff-only` 确认基线 `ce1c768` 已包
 **边界与下一步**
 
 停止索引会等待当前图片完成，取消查询时丢弃迟到结果。显存不足采用模拟故障，未主动耗尽设备显存。下一步 M3-05 固定测试集、质量与延迟评测。
+
+## 2026-12-18 · M3-05 · 固定插画集检索评测
+
+**变更**
+
+- 新增[评测脚本与复现说明](../experiments/model_benchmark/README.md)。在每个临时库中生成 216 张原创插画，以版本、像素、查询和相关性标签的联合摘要锁定测试集。通过 Iris 应用服务，比较主体标签、双语语义检索、标签过滤与库内以图搜图。没有使用私人素材或新增依赖。
+- 保存 [CPU 记录](benchmarks/m3-05-cpu.json)、[CUDA 记录](benchmarks/m3-05-cuda.json)和[实测报告](benchmarks/m3-05.md)，附上单独使用 12 张合成图的[桌面实测截图](benchmarks/m3-desktop.png)。两份 JSON 只调整了排版，已按解析后的对象与本机输出核对。
+
+**实测**
+
+| 命令或场景 | 结果 |
+| --- | --- |
+| `python -X utf8 -m pytest -q -W error tests/unit/test_model_benchmark.py tests/integration/test_model_benchmark_integration.py` | 7 项通过，覆盖固定集摘要、标注、指标、分位数、逐条复核与小型临时库流程 |
+| 独立环境 `python -X utf8 -m experiments.model_benchmark --device cpu --output local_data/m3-05/cpu1.json`，另以 `--device cuda` 输出 `cuda1.json` | 两个模型在每种设备各索引 216 张。每种设备 702 组查询，每组首查与立即复查的前十名顺序一致 |
+| `python -S -X utf8 -m experiments.model_benchmark.audit docs/benchmarks/m3-05-cpu.json docs/benchmarks/m3-05-cuda.json` | 仅用标准库从逐条记录复算，各 702 组的指标与延迟分位数核对通过 |
+| Conda `iris` 环境 `python -X utf8 -m pytest -q -rs --tb=short -W error` | 最后一次全量回归用时 34.65 秒，256 项通过。已安装 PySide6，缺少该依赖的用例跳过 1 项 |
+| README 的 Python 示例和文档相对链接 | 4 段示例运行通过，链接目标存在 |
+
+**问题与处理**
+
+- 临时库集成测试首次核对计时出现 1 项失败。原始计时分别保留 6 位和 3 位小数，对逐条值再次舍入偶尔差 0.001 ms。改为与排序后对应样本直接比较，允许 0.000501 ms 绝对误差，保留原有计时。按上表的两文件命令复测通过。
+- 在限制 NTFS 链接的沙箱内执行全量命令，`test_preflight_rejects_unsafe_batch_before_touching_first_asset[hardlink]` 创建临时硬链接时遇到 WinError 5，247 项通过、9 项跳过、1 项失败。在允许硬链接与联接的环境中重跑同一命令通过，未放宽素材库保护。
+
+**结论与边界**
+
+Chinese-CLIP 中文 Recall@10 为 75.42%，CLIP 为 7.03%。CLIP 的库内图片 Recall@10 为 88.89%，Chinese-CLIP 为 79.01%。跨设备有 16 组查询的前十名正例位置不同。主体标签对照使用预先给定的正确标签。没有清空系统缓存，真实绘画与人工偏好仍需另行评测。M3 本轮任务完成，下一步为 M4-01 色板提取与颜色检索。
