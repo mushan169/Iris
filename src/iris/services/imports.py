@@ -8,9 +8,11 @@ from threading import Event
 from typing import Literal
 from uuid import UUID
 
-from iris.domain.assets import ImportOperation, InvalidImageError, TrashedAssetError
+from iris.domain.assets import Asset, ImportOperation, InvalidImageError, TrashedAssetError
 from iris.domain.folders import MissingFolderError
 from iris.domain.library import Library, LibraryError
+from iris.domain.trash import TrashRepository
+from iris.infrastructure.database.trash import SQLiteTrashRepository
 from iris.infrastructure.storage.imports import (
     ImportFileError,
     collect_sources,
@@ -24,10 +26,33 @@ from iris.services.folders import FolderService
 _workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="iris-import")
 
 
+type DuplicateChoice = Literal["reuse", "move", "copy", "skip", "cancel"]
+
+
+@dataclass(frozen=True, slots=True)
+class DuplicateMatch:
+    asset: Asset
+    incoming: str
+    target: UUID | None
+    memberships: tuple[UUID, ...]
+
+    @property
+    def origin(self) -> UUID | None:
+        if self.target and len(self.memberships) == 1 and self.memberships[0] != self.target:
+            return self.memberships[0]
+        return None
+
+
+type DuplicateResolver = Callable[[DuplicateMatch], DuplicateChoice]
+
+
 @dataclass(frozen=True, slots=True)
 class ImportResult:
     source: Path | None
-    status: Literal["imported", "duplicate", "in_progress", "failed", "cancelled", "recovered", "unassigned"]
+    status: Literal[
+        "imported", "duplicate", "in_progress", "failed", "cancelled",
+        "recovered", "unassigned", "skipped", "restored",
+    ]
     operation: ImportOperation | None = None
     error: str | None = None
     assignment: Literal["added", "existing", "unassigned"] | None = None
@@ -49,8 +74,10 @@ class ImportReport:
 
 
 class ImportService:
-    def __init__(self, library: Library) -> None:
+    def __init__(self, library: Library, *, resolve_duplicate: DuplicateResolver | None = None) -> None:
+        self._resolve_duplicate = resolve_duplicate
         self._library = library
+        self._trash: TrashRepository = SQLiteTrashRepository(library)
         self._assets = AssetService(library)
 
     def _fail(
@@ -106,6 +133,59 @@ class ImportService:
             assignment="added" if added else "existing",
         )
 
+    def _transfer(self, path: Path, operation: ImportOperation, stop: Event) -> ImportResult:
+        if stop.is_set():
+            return self._fail(path, operation, "cancelled")
+        try:
+            stage_original(self._library, operation, path, stop)
+        except ImportFileError as exc:
+            return self._fail(path, operation, str(exc))
+        except (OSError, LibraryError):
+            return self._fail(path, operation, "copy_failed")
+        return self._publish(path, operation)
+
+    def _decide(
+        self, path: Path, operation: ImportOperation, folder_id: UUID | None, stop: Event,
+    ) -> ImportResult:
+        # Never hold the library lock or a transaction while waiting for a person.
+        assert self._resolve_duplicate is not None
+        folders = FolderService(self._library)
+        match = DuplicateMatch(operation.asset, path.name, folder_id, folders.memberships(operation.asset.id))
+        choice = self._resolve_duplicate(match)
+        if choice == "cancel" or stop.is_set():
+            stop.set()
+            return ImportResult(path, "cancelled")
+        if choice == "skip":
+            return ImportResult(path, "skipped", operation)
+        if choice not in ("reuse", "move", "copy"):
+            raise ValueError("无效的重复导入选项。")
+        origin = match.origin if choice == "move" else None
+        if choice == "move" and origin is None:
+            return ImportResult(path, "failed", error="assignment_failed")
+        with import_access(self._library):
+            if stop.is_set():
+                return ImportResult(path, "cancelled")
+            if path.is_symlink() or path.resolve().is_relative_to(self._library.root):
+                return ImportResult(path, "failed", error="invalid_source")
+            confirmed = self._assets.confirm_duplicate(path, operation, folder_id, copy=choice == "copy")
+            if choice == "copy":
+                return self._transfer(path, confirmed, stop)
+            if stop.is_set():
+                return ImportResult(path, "cancelled")
+            if confirmed.asset.deleted_at:
+                added = self._trash.restore((confirmed.asset,), folder_id, source_id=origin)
+                restored = replace(confirmed, asset=replace(confirmed.asset, deleted_at=None),
+                                   folder_id=None if folder_id else confirmed.folder_id)
+                assignment = ("added" if added else "existing") if folder_id else None
+                return ImportResult(path, "restored", restored, assignment=assignment)
+            if folder_id and origin:
+                moved = folders.move_assets(origin, folder_id, (confirmed.asset.id,))
+                return ImportResult(path, "duplicate", replace(confirmed, folder_id=None),
+                                    assignment="added" if moved else "existing")
+            if folder_id:
+                return self._reuse(path, confirmed, folder_id)
+            return ImportResult(path, "duplicate", confirmed)
+
     def import_file(
         self, source: str | Path, *, folder_id: UUID | None = None, cancel: Event | None = None,
     ) -> ImportResult:
@@ -126,23 +206,22 @@ class ImportService:
             with import_access(self._library):
                 if stop.is_set():
                     return ImportResult(path, "cancelled")
-                reservation = self._assets.prepare_import(path, folder_id=folder_id)
+                if self._resolve_duplicate:
+                    reservation = self._assets.prepare_import(path, folder_id=folder_id, include_trash=True)
+                else:
+                    reservation = self._assets.prepare_import(path, folder_id=folder_id)
                 operation = reservation.operation
-                if reservation.status == "duplicate" and folder_id is not None:
-                    if stop.is_set():
-                        return ImportResult(path, "cancelled")
-                    return self._reuse(path, operation, folder_id)
-                if reservation.status != "reserved":
-                    return ImportResult(path, reservation.status, operation)
+                if reservation.status == "reserved":
+                    return self._transfer(path, operation, stop)
                 if stop.is_set():
-                    return self._fail(path, operation, "cancelled")
-                try:
-                    stage_original(self._library, operation, path, stop)
-                except ImportFileError as exc:
-                    return self._fail(path, operation, str(exc))
-                except (OSError, LibraryError):
-                    return self._fail(path, operation, "copy_failed")
-                return self._publish(path, operation)
+                    return ImportResult(path, "cancelled")
+                if reservation.status == "in_progress":
+                    return ImportResult(path, "in_progress", operation)
+                if not self._resolve_duplicate:
+                    if folder_id:
+                        return self._reuse(path, operation, folder_id)
+                    return ImportResult(path, "duplicate", operation)
+            return self._decide(path, operation, folder_id, stop)
         except InvalidImageError:
             return ImportResult(path, "failed", error="invalid_image")
         except TrashedAssetError:
@@ -154,6 +233,18 @@ class ImportService:
         except (OSError, LibraryError):
             return ImportResult(path, "failed", error="library_error")
 
+    def duplicate_asset(self, asset_id: UUID, folder_id: UUID | None = None) -> ImportResult:
+        """Create an independent original using the same staging and recovery journal."""
+        with import_access(self._library):
+            asset = self._assets.get_asset(asset_id)
+            if not asset:
+                raise LibraryError("素材已变化，请刷新后重试。")
+            source, = self._assets.original_paths((asset_id,))
+            name = Path(asset.image.name)
+            image = replace(asset.image, name=f"{name.stem} - 副本{name.suffix}")
+            operation = self._assets.reserve_copy(image, folder_id)
+            return self._transfer(source, operation, Event())
+
     def import_paths(
         self,
         paths: Iterable[str | Path] | str | Path,
@@ -161,11 +252,12 @@ class ImportService:
         folder_id: UUID | None = None,
         on_progress: Callable[[ImportProgress], None] | None = None,
         cancel: Event | None = None,
+        files_only: bool = False,
     ) -> ImportReport:
-        """Import files and directories in order, reporting each processed file."""
+        """Import in order. File-only targets never expand a directory into a batch."""
         stop = cancel if cancel is not None else Event()
         inputs = [paths] if isinstance(paths, (str, Path)) else paths
-        sources = collect_sources(inputs, self._library, stop)
+        sources = [Path(value) for value in inputs] if files_only else collect_sources(inputs, self._library, stop)
         results: list[ImportResult] = []
         for source in sources:
             if stop.is_set():

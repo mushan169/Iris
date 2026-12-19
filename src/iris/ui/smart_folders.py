@@ -26,7 +26,7 @@ class SmartMenu(MenuButton):
 
     def __init__(self) -> None:
         super().__init__("smart")
-        self.setObjectName("allAssets")
+        self.setObjectName("folderLink")
         self.setCheckable(True)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setAccessibleName("智能文件夹")
@@ -65,11 +65,11 @@ class SmartMenu(MenuButton):
         self.active = entry
         self.setChecked(entry is not None)
         if entry is None:
-            self.setText("  智能文件夹")
+            self.setText("智能文件夹")
             self.setToolTip("按保存的条件重新筛选素材")
         else:
             label = self.fontMetrics().elidedText(entry.name, Qt.TextElideMode.ElideRight, 82)
-            self.setText("  " + label.replace("&", "&&") + (" *" if modified else ""))
+            self.setText(label.replace("&", "&&") + (" *" if modified else ""))
             hint = "临时修改了筛选，重新打开可还原" if modified else "按当前素材动态匹配"
             self.setToolTip(f"<qt>智能文件夹 · {escape(entry.name)}<br>{hint}</qt>")
 

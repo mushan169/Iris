@@ -1,5 +1,6 @@
 """Reference layouts are user data, including positions of deleted originals."""
 
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -43,8 +44,8 @@ def test_layout_round_trip_swap_repeat_asset_move_and_delete(library: Library) -
     saved = service.save(initial)
     assert saved == replace(initial, revision=1)
     a, b, c = saved.items
-    a = replace(a, x=-81.75, y=101.75, scale=0.05, rotation=315, z_order=1)
-    b = replace(b, z_order=0)
+    a = replace(a, x=-81.75, y=101.75, scale=0.05, rotation=315, z_order=1, stretch_x=-20, stretch_y=0.05)
+    b = replace(b, z_order=0, stretch_x=1.6, stretch_y=-0.75)
     updated = service.save(replace(saved, name="  A'B  ", items=(a, c, b)))
     assert updated == Board(initial.id, "A'B", 2, (b, a, c))
     moved = LibraryService().open(library.root.rename(library.root.with_name("移到新位置")))
@@ -116,7 +117,8 @@ def test_trash_restore_purge_and_reimport_keep_exact_placeholders(library: Libra
         service.save(board)
     hidden = service.get(board.id)
     assert hidden.items == tuple(replace(p, status="trashed") for p in board.items)
-    moved = service.save(replace(hidden, items=(hidden.items[0], replace(hidden.items[1], rotation=90))))
+    flipped = replace(hidden.items[1], rotation=90, stretch_x=-1.75, stretch_y=0.8)
+    moved = service.save(replace(hidden, items=(hidden.items[0], flipped)))
     trash.restore([asset.id])
     restored = service.get(board.id)
     assert restored.items == tuple(replace(p, status="active") for p in moved.items)
@@ -191,6 +193,8 @@ def test_placement_constraints_and_limits(library: Library) -> None:
     for changes in (
         {"x": float("nan")}, {"y": float("inf")}, {"rotation": True}, {"rotation": -361},
         {"scale": 0}, {"scale": 20.5}, {"x": -1_000_001}, {"z_order": 1}, {"z_order": False},
+        {"stretch_x": True}, {"stretch_x": float("nan")}, {"stretch_x": -20.01}, {"stretch_x": 0},
+        {"stretch_y": "1"}, {"stretch_y": float("-inf")}, {"stretch_y": -0.049}, {"stretch_y": 20.01},
         {"status": "missing"}, {"status": "hidden"}, {"asset_id": None},
     ):
         with pytest.raises(LibraryError):
@@ -205,6 +209,15 @@ def test_placement_constraints_and_limits(library: Library) -> None:
     assert not service.list_boards()
     full = service.save(replace(many, items=many.items[:MAX_BOARD_ITEMS]))
     assert BoardService(LibraryService().open(library.root)).get(full.id) == full
+
+
+def test_stretch_constraints_in_database(library: Library) -> None:
+    BoardService(library).save(_board(_asset(library).id))
+    with transaction(library.root / "library.db", write=True) as db:
+        for axis in ("stretch_x", "stretch_y"):
+            for invalid in (0, -0.01, 20.1, -21, None, "1x", float("nan"), float("inf")):
+                with pytest.raises(sqlite3.IntegrityError):
+                    db.execute(f"UPDATE board_items SET {axis} = ?", (invalid,))
 
 
 def test_failure_replacing_layout_rolls_back_name_revision_and_items(library: Library) -> None:

@@ -1,7 +1,7 @@
 """Virtual folders are library metadata, independent of paths on disk."""
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 from unicodedata import normalize
 from uuid import UUID
 
@@ -18,6 +18,14 @@ class Folder:
     parent_id: UUID | None
     name: str
     asset_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class FolderMembership:
+    """A direct link and its display path. Navigation always uses the ID."""
+
+    id: UUID
+    path: str
 
 
 def folder_name(name: str) -> str:
@@ -37,4 +45,11 @@ class FolderRepository(Protocol):
 
     def delete(self, folder_id: UUID) -> None: ...
 
-    def change_assets(self, folder_id: UUID, asset_ids: tuple[UUID, ...], *, add: bool) -> int: ...
+    def memberships(self, asset_id: UUID) -> tuple[UUID, ...]: ...
+
+    def membership_paths(self, asset_id: UUID) -> tuple[FolderMembership, ...]: ...
+
+    def change_assets(
+        self, folder_id: UUID, asset_ids: tuple[UUID, ...], *, action: Literal["add", "move", "remove"],
+        source_id: UUID | None = None,
+    ) -> int: ...

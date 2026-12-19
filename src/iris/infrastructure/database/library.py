@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 12
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -18,7 +18,7 @@ def _configure(connection: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def transaction(path: Path, *, write: bool) -> Iterator[sqlite3.Connection]:
+def transaction(path: Path, *, write: bool, migrate: bool = False) -> Iterator[sqlite3.Connection]:
     # SQLite file format §1.3.3. Even mode=ro can create WAL/SHM sidecars.
     with path.open("rb") as stream:
         header = stream.read(20)
@@ -29,9 +29,15 @@ def transaction(path: Path, *, write: bool) -> Iterator[sqlite3.Connection]:
     mode = "rw" if write else "ro"
     with closing(sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True)) as db:
         _configure(db)
+        if migrate:
+            # Rebuild the parent table without firing ON DELETE on its children.
+            # This connection is private to the upgrade and closed after commit.
+            db.execute("PRAGMA foreign_keys = OFF")
         with db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
+            if migrate and db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise LibraryError("升级后外键检查失败，已取消迁移。")
 
 
 def _migrate_0_to_1(connection: sqlite3.Connection, library_id: UUID) -> None:
@@ -228,6 +234,11 @@ def _migrate_5_to_6(connection: sqlite3.Connection) -> None:
         ) WITHOUT ROWID
     """)
     connection.execute("CREATE INDEX model_vectors ON embeddings(model_id, asset_id)")
+    _create_trash_trigger(connection)
+    connection.execute("PRAGMA user_version = 6")
+
+
+def _create_trash_trigger(connection: sqlite3.Connection) -> None:
     # Invalidate work in the same transaction as soft deletion, even on immediate restore.
     connection.execute("""
         CREATE TRIGGER cancel_trashed_jobs AFTER UPDATE OF deleted_at ON assets
@@ -237,7 +248,6 @@ def _migrate_5_to_6(connection: sqlite3.Connection) -> None:
             WHERE asset_id = NEW.id AND state IN ('queued', 'running');
         END
     """)
-    connection.execute("PRAGMA user_version = 6")
 
 
 def _migrate_6_to_7(connection: sqlite3.Connection) -> None:
@@ -297,6 +307,50 @@ def _migrate_9_to_10(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 10")
 
 
+def _migrate_10_to_11(connection: sqlite3.Connection) -> None:
+    # Existing originals keep their exact paths. Only an explicitly requested copy
+    # can have the same digest, with a separate UUID-qualified original.
+    connection.execute("""
+        CREATE TABLE assets_v11 (
+            id TEXT PRIMARY KEY NOT NULL,
+            sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+            relative_path TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            format TEXT NOT NULL CHECK (format IN ('JPEG', 'PNG', 'WEBP', 'BMP')),
+            width INTEGER NOT NULL CHECK (width > 0),
+            height INTEGER NOT NULL CHECK (height > 0),
+            byte_size INTEGER NOT NULL CHECK (byte_size > 0),
+            created_at TEXT NOT NULL,
+            imported_at TEXT,
+            rating INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rating) = 'integer' AND rating BETWEEN 0 AND 5),
+            author TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            deleted_at TEXT CHECK (deleted_at IS NULL OR imported_at IS NOT NULL)
+        )
+    """)
+    connection.execute("""
+        INSERT INTO assets_v11 SELECT id, sha256, relative_path, name, format, width, height,
+            byte_size, created_at, imported_at, rating, author, note, source_url, deleted_at
+        FROM assets
+    """)
+    connection.execute("DROP TABLE assets")
+    connection.execute("ALTER TABLE assets_v11 RENAME TO assets")
+    connection.execute("CREATE INDEX asset_digest ON assets(sha256)")
+    connection.execute("CREATE INDEX trashed_assets ON assets(deleted_at) WHERE deleted_at IS NOT NULL")
+    _create_trash_trigger(connection)
+    connection.execute("PRAGMA user_version = 11")
+
+
+def _migrate_11_to_12(connection: sqlite3.Connection) -> None:
+    for axis in ("stretch_x", "stretch_y"):
+        connection.execute(f"""
+            ALTER TABLE board_items ADD COLUMN {axis} REAL NOT NULL DEFAULT 1.0
+                CHECK (typeof({axis}) = 'real' AND abs({axis}) BETWEEN 0.05 AND 20)
+        """)
+    connection.execute("PRAGMA user_version = 12")
+
+
 def _upgrade(connection: sqlite3.Connection, version: int) -> None:
     if version == 1:
         _migrate_1_to_2(connection)
@@ -316,6 +370,10 @@ def _upgrade(connection: sqlite3.Connection, version: int) -> None:
         _migrate_8_to_9(connection)
     if version <= 9:
         _migrate_9_to_10(connection)
+    if version <= 10:
+        _migrate_10_to_11(connection)
+    if version <= 11:
+        _migrate_11_to_12(connection)
 
 
 def initial_database(library_id: UUID) -> bytes:
@@ -410,7 +468,10 @@ def inspect_database(path: Path, library_id: UUID, *, full: bool = False) -> int
             from iris.infrastructure.database.smart_folders import verify_smart_folder_tables
 
             verify_smart_folder_tables(db)
-            verify_board_tables(db)
+            verify_board_tables(db, with_stretch=version >= 12)
+        if version >= 11:
+            if db.execute("PRAGMA index_info(asset_digest)").fetchall() != [(0, 1, "sha256")]:
+                raise LibraryError("素材库缺少内容摘要索引。")
         if version >= 10:
             for folder_id, state in db.execute("""
                 SELECT t.folder_id, o.state FROM import_targets t
@@ -436,7 +497,7 @@ def verify_database(
     """Back up the verified original once, even across multiple migration steps."""
     version = inspect_database(path, library_id)
     if version < SCHEMA_VERSION:
-        with transaction(path, write=True) as db:
+        with transaction(path, write=True, migrate=True) as db:
             if check_identity(db, library_id, allow_upgrade=True) != version:
                 raise LibraryError("数据库版本已变化，请重新打开素材库。")
             _backup(path, version, on_backup)

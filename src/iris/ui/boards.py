@@ -6,17 +6,20 @@ from functools import partial
 from html import escape
 from uuid import UUID, uuid4
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Slot
+from PySide6.QtCore import QPoint, QPointF, QSignalBlocker, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
     QPushButton, QVBoxLayout, QWidget,
 )
 
 from iris.domain.library import Library
+from iris.services import ImportReport
 from iris.services.boards import MAX_BOARD_ITEMS, Board, BoardService, BoardSummary
 from iris.ui.board_canvas import BoardCanvas
+from iris.ui.board_chrome import BoardBar, EmptyGuide
 from iris.ui.controls import button, restore_text
+from iris.ui.style import STYLE, icon
 from iris.ui.tasks import Tasks
 
 _STYLE = """
@@ -40,20 +43,29 @@ def _panel(name: str) -> QWidget:
 
 
 class BoardDialog(QDialog):
-    def __init__(self, parent: QWidget, library: Library, selected: tuple[UUID, ...]) -> None:
-        super().__init__(parent)
+    browse_requested = Signal()
+
+    def __init__(self, library: Library, selected: tuple[UUID, ...]) -> None:
+        # Windows hides owned windows when their owner is minimized. MainWindow
+        # holds the board and coordinates closing it without a native owner.
+        flags = Qt.WindowType
+        super().__init__(None, flags.Window | flags.FramelessWindowHint
+                         | flags.WindowMaximizeButtonHint | flags.WindowMinimizeButtonHint)
         self.setWindowTitle("绘画参考板")
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
-        self.setStyleSheet(_STYLE)
-        self.setMinimumSize(820, 460)
+        self.setWindowIcon(icon("iris"))
+        self.setStyleSheet(STYLE + _STYLE)
+        self.setMinimumSize(320, 220)
         self.resize(1080, 710)
         self.service = BoardService(library)
         self.selected = selected
         self.board: Board | None = None
         self._summaries: tuple[BoardSummary, ...] = ()
         self.busy = False
+        self._browser_busy = False
+        self._drop_center: QPointF | None = None
         self._dirty = False
         self._closing = False
+        self._maximized = False
         self.tasks = Tasks(self)
         self.tasks.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self.canvas = BoardCanvas(library)
@@ -64,10 +76,12 @@ class BoardDialog(QDialog):
         layout = QHBoxLayout(self)
         layout.setSpacing(0)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._sidebar())
+        self.sidebar = self._sidebar()
+        layout.addWidget(self.sidebar)
         main = QVBoxLayout()
         main.setSpacing(0)
-        main.addWidget(self._header())
+        self.header = self._header()
+        main.addWidget(self.header)
         self.error = QLabel()
         self.error.setStyleSheet("background: #39272d; color: #ffc5b9; padding: 8px 14px;")
         self.error.setTextFormat(Qt.TextFormat.PlainText)
@@ -75,15 +89,117 @@ class BoardDialog(QDialog):
         self.error.hide()
         main.addWidget(self.error)
         main.addWidget(self.canvas, 1)
-        main.addWidget(self._tools())
+        self.cancel_import = QPushButton()
+        self.cancel_import.hide()
+        main.addWidget(self.cancel_import)
+        self.tools = self._tools()
+        main.addWidget(self.tools)
         layout.addLayout(main, 1)
 
+        self.empty_guide = EmptyGuide(self.canvas)
+        self.browse = self.empty_guide.browse
+        self.browse.clicked.connect(self.browse_requested)
+        self.bar = BoardBar(self)
+        self.menu_button = self.bar.menu
+        self.menu = QMenu(self)
+        self.menu_button.clicked.connect(lambda: self._menu(
+            self.menu_button.mapToGlobal(QPoint(0, self.menu_button.height() + 4)),
+        ))
+        self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(self._canvas_menu)
+        self._set_panels(False)
         for control in self.findChildren(QPushButton):
             control.setAutoDefault(False)
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save.click)
         shortcut = QShortcut(QKeySequence("Delete"), self.canvas, activated=self.remove.click)
         shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        QShortcut(QKeySequence("Tab"), self, activated=self._toggle_panels)
+        QShortcut(QKeySequence("F11"), self, activated=self._fullscreen)
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._pin)
+        fit = QShortcut(QKeySequence("F"), self.canvas, activated=self.fit.click)
+        fit.setContext(Qt.ShortcutContext.WidgetShortcut)
         self._start("list", self.service.list_boards)
+
+    def _set_panels(self, show: bool) -> None:
+        self.bar.hide()
+        for panel in (self.sidebar, self.header, self.tools):
+            panel.setVisible(show)
+        self.setMinimumSize(820 if show else 320, 460 if show else 220)
+        self.canvas.setFocus()
+
+    def _toggle_panels(self) -> None:
+        self._set_panels(self.header.isHidden())
+
+    def _fullscreen(self) -> None:
+        if self.isFullScreen():
+            if self._maximized:
+                self.showMaximized()
+            else:
+                self.showNormal()
+        else:
+            self._maximized = self.isMaximized()
+            self._set_panels(False)
+            self.showFullScreen()
+
+    def _pin(self) -> None:
+        flag = Qt.WindowType.WindowStaysOnTopHint
+        geometry = self.saveGeometry()
+        self.setWindowFlag(flag, not bool(self.windowFlags() & flag))
+        self.restoreGeometry(geometry)
+        self.show()
+        self.bar.pin.setChecked(bool(self.windowFlags() & flag))
+        self.canvas.setFocus()
+
+    def _canvas_menu(self, point: QPoint) -> None:
+        piece = self.canvas.itemAt(point)
+        if piece and not piece.isSelected():
+            self.canvas.scene().clearSelection()
+            piece.setSelected(True)
+        self._menu(self.canvas.viewport().mapToGlobal(point))
+
+    def _menu(self, position: QPoint) -> None:
+        menu = self.menu
+        menu.clear()
+        menu.addAction(icon("board"), ("显示工具栏" if self.header.isHidden() else "隐藏工具栏")
+                       + "\tTab", self._toggle_panels)
+        menu.addAction(icon("image"), "适应画布\tF", self.fit.click)
+        menu.addAction("退出全屏\tF11" if self.isFullScreen() else "全屏\tF11", self._fullscreen)
+        pin = menu.addAction("窗口置顶\tCtrl+T", self._pin)
+        pin.setCheckable(True)
+        pin.setChecked(bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        menu.addSeparator()
+        if self.canvas.scene().selectedItems():
+            for name, action in (
+                ("放大图片", self.larger.click), ("缩小图片", self.smaller.click),
+                ("左转 15°", self.left.click), ("右转 15°", self.right.click),
+                ("水平翻转", partial(self.canvas.flip_selected, True)),
+                ("垂直翻转", partial(self.canvas.flip_selected, False)),
+                ("重置变形与旋转", self.canvas.reset_selected),
+                ("移到最上层", self.front.click), ("移到最下层", self.back.click),
+                ("移出参考板\tDelete", self.remove.click),
+            ):
+                menu.addAction(name, action)
+            menu.addSeparator()
+        browse = menu.addAction(icon("folder"), "浏览并添加图片…", self.browse.click)
+        browse.setEnabled(self.browse.isEnabled())
+        if self.selected:
+            menu.addAction(icon("plus"), self.add.text(), self.add.click).setEnabled(self.add.isEnabled())
+        switch = menu.addMenu(icon("folder"), "切换参考板")
+        switch.setEnabled(bool(self._summaries))
+        for i, board in enumerate(self._summaries):
+            label = self.fontMetrics().elidedText(board.name, Qt.TextElideMode.ElideMiddle, 280)
+            action = switch.addAction(label.replace("&", "&&"), partial(self.boards.setCurrentRow, i))
+            action.setCheckable(True)
+            action.setChecked(bool(self.board and board.id == self.board.id))
+        menu.addAction(icon("plus"), "新建参考板", self.new.click)
+        menu.addAction(icon("edit"), "修改名称…", self._edit_name)
+        menu.addAction(icon("check"), "保存布局\tCtrl+S", self.save.click).setEnabled(self.save.isEnabled())
+        menu.popup(position)
+
+    def _edit_name(self) -> None:
+        self._set_panels(True)
+        self.name.selectAll()
+        self.name.setFocus()
 
     def _sidebar(self) -> QWidget:
         panel = _panel("sidebar")
@@ -188,7 +304,8 @@ class BoardDialog(QDialog):
         self.count = QLabel()
         status.addWidget(self.count)
         status.addStretch()
-        status.addWidget(QLabel("滚轮缩放画布    ·    拖动空白平移    ·    Ctrl + 滚轮缩放所选"))
+        self.guide = QLabel()
+        status.addWidget(self.guide)
         layout.addLayout(status)
         return panel
 
@@ -197,6 +314,10 @@ class BoardDialog(QDialog):
         for control in (self.smaller, self.larger, self.left, self.right, self.front, self.back, self.remove):
             control.setEnabled(bool(selection) and not self.busy)
         self.scale.setText(f"{selection[0].scale():.0%}" if len(selection) == 1 else "图片")
+        self.guide.setText(
+            "拖角等比缩放  ·  拖边拉伸  ·  拖圆柄旋转  ·  Shift 吸附 15°" if len(selection) == 1
+            else "滚轮缩放画布    ·    拖动空白平移    ·    Ctrl + 滚轮缩放所选"
+        )
 
     def _counts(self) -> None:
         pieces = self.canvas.pieces.values()
@@ -208,17 +329,24 @@ class BoardDialog(QDialog):
         if missing:
             text += f"    占位 {missing}"
         self.count.setText(text)
+        self.empty_guide.setVisible(not self.busy and self.board is not None and not self.canvas.pieces)
 
     def _controls(self) -> None:
         active = self.board is not None and not self.busy
         saved = bool(self.board and self.board.revision)
-        for control in (self.name, self.canvas, self.add, self.fit):
+        for control in (self.name, self.canvas, self.fit):
             control.setEnabled(active)
+        self.add.setEnabled(active and not self._browser_busy)
+        self.browse.setEnabled(active and not self._browser_busy)
+        self.empty_guide.setVisible(active and not self.canvas.pieces)
+        self.menu_button.setEnabled(not self.busy)
         for control in (self.new, self.boards, self.reload):
             control.setEnabled(not self.busy)
         self.delete.setEnabled(active and saved)
         self.save.setEnabled(active and (not saved or self._dirty) and bool(self.name.text().strip()))
         self._selection()
+        title = self.name.text().strip() or "未命名参考板"
+        self.setWindowTitle(f"{title}{' *' if self._dirty or not saved else ''}  ·  绘画参考板")
         if not self.busy:
             self.state.setText(("未保存" if self._dirty or not saved else "已保存") if active else "")
 
@@ -264,8 +392,7 @@ class BoardDialog(QDialog):
     def _new(self) -> None:
         if not self.busy and self._discard():
             self._draft()
-            self.name.selectAll()
-            self.name.setFocus()
+            self._edit_name()
 
     def _draft(self) -> None:
         names = {summary.name.casefold() for summary in self._summaries}
@@ -287,7 +414,64 @@ class BoardDialog(QDialog):
             return
         self._start("read", partial(self.service.get, item.data(Qt.ItemDataRole.UserRole)))
 
+    def new_assets(self) -> set[UUID]:
+        saved = {item.id for item in self.board.items} if self.board else set()
+        return {
+            piece.item.asset_id for piece in self.canvas.pieces.values()
+            if piece.item.asset_id and piece.item.id not in saved
+        }
+
+    def set_browser_busy(self, busy: bool) -> None:
+        self._browser_busy = busy
+        self._controls()
+
+    def set_selection(self, ids: tuple[UUID, ...]) -> None:
+        self.selected = ids
+        self.add.setText(f"添加所选 {len(ids)} 张")
+        self.add.setVisible(bool(ids))
+
+    def place(self, ids: tuple[UUID, ...], center: QPointF) -> None:
+        self.error.hide()
+        self.canvas.append_at(ids, center)
+        self._edited()
+        self.canvas.setFocus()
+
+    @property
+    def importing(self) -> bool:
+        return self._drop_center is not None
+
+    def begin_import(self, center: QPointF, total: int) -> None:
+        self._drop_center = center
+        self.busy = True
+        self.error.hide()
+        self._controls()
+        self.state.setText("正在导入…")
+        self.cancel_import.setText(f"正在导入  0 / {total}    ·    取消导入")
+        self.cancel_import.setEnabled(True)
+        self.cancel_import.show()
+
+    def finish_import(self, report: ImportReport | None, error: str) -> None:
+        center, self._drop_center = self._drop_center, None
+        self.cancel_import.hide()
+        self.layout().activate()
+        self.busy = False
+        self._controls()
+        if error:
+            self._error(error)
+        elif report and center is not None:
+            ids = tuple(
+                item.operation.asset.id for item in report.results
+                if item.operation and item.status in ("imported", "duplicate", "restored")
+            )
+            if ids:
+                self.place(ids, center)
+            failed = sum(item.status in ("failed", "in_progress") for item in report.results)
+            if failed:
+                self._error(f"{failed} 张未能放入参考板，请在素材库底部查看导入结果。")
+
     def _add(self, *, initial: bool = False) -> None:
+        if not self.selected or self.busy or self._browser_busy:
+            return
         if len(self.canvas.pieces) + len(self.selected) > MAX_BOARD_ITEMS:
             self._error(f"每块参考板最多放置 {MAX_BOARD_ITEMS} 张图，请减少所选数量。")
             return
@@ -334,6 +518,7 @@ class BoardDialog(QDialog):
             restore_text(self.name, board.name)
         self.canvas.load(board.items)
         self._controls()
+        self.canvas.setFocus()
 
     @Slot(object, object, str)
     def _finished(self, action: str, result: object, error: str) -> None:
@@ -369,6 +554,9 @@ class BoardDialog(QDialog):
             self._display(result)
 
     def reject(self) -> None:
+        if self.importing:
+            self.cancel_import.click()
+            return
         if self._closing or (not self.busy and not self._discard()):
             return
         self._closing = True

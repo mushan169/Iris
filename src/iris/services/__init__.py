@@ -12,7 +12,7 @@ from iris.services.duplicates import DuplicatePair, DuplicateReport, DuplicateSe
 from iris.services.embeddings import EmbeddingService
 from iris.services.folders import FolderService
 from iris.services.images import ImageService, Raster, ThumbnailSize
-from iris.services.imports import ImportProgress, ImportReport, ImportResult, ImportService
+from iris.services.imports import DuplicateChoice, DuplicateMatch, ImportProgress, ImportReport, ImportResult, ImportService
 from iris.services.library import LibraryService
 from iris.services.metadata import MetadataService
 from iris.services.search import SearchService
@@ -33,6 +33,8 @@ __all__ = [
     "BoardSummary",
     "ColorFilter",
     "ColorSwatch",
+    "DuplicateChoice",
+    "DuplicateMatch",
     "DuplicatePair",
     "DuplicateReport",
     "DuplicateService",

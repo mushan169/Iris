@@ -8,6 +8,7 @@ from iris.domain.assets import Asset
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
 from iris.infrastructure.database.assets import _COLUMNS, _asset
+from iris.infrastructure.database.folders import link_asset, require_folder, unlink_origin
 
 
 def _entry(db: sqlite3.Connection, asset_id: UUID) -> Asset:
@@ -52,8 +53,13 @@ class SQLiteTrashRepository(LibraryRepository):
                 assets.append(_entry(db, key))
             return tuple(assets)
 
-    def restore(self, assets: tuple[Asset, ...]) -> None:
+    def restore(
+        self, assets: tuple[Asset, ...], folder_id: UUID | None = None, *, source_id: UUID | None = None,
+    ) -> int:
+        added = 0
         with self._connect(write=True) as db:
+            if folder_id is not None:
+                require_folder(db, folder_id)
             for asset in assets:
                 changed = db.execute(
                     "UPDATE assets SET deleted_at = NULL WHERE id = ? AND deleted_at = ? "
@@ -63,6 +69,11 @@ class SQLiteTrashRepository(LibraryRepository):
                 ).rowcount
                 if changed != 1:
                     raise LibraryError("回收站内容已变化，恢复已取消。")
+                if folder_id is not None:
+                    if source_id:
+                        unlink_origin(db, source_id, asset.id)
+                    added += link_asset(db, folder_id, asset.id)
+        return added
 
     def record_purge(self, asset: Asset) -> None:
         with self._connect(write=True) as db:

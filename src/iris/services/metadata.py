@@ -25,6 +25,17 @@ class MetadataService:
     def read(self, asset_ids: Iterable[UUID]) -> MetadataSelection:
         return self._repository.read(_selection(asset_ids))
 
+    def summary(self, asset_id: UUID) -> MetadataSelection:
+        return self._repository.read(_selection((asset_id,)), assigned_only=True)
+
+    def adopt_source(self, asset_id: UUID, patch: MetadataPatch) -> int:
+        """Save a confirmed draft only if a manual source hasn't appeared since selection."""
+        patch = patch.validated()
+        if not patch.source_url:
+            raise LibraryError("请选择要采用的来源。")
+        self._repository.update(_selection((asset_id,)), patch, require_empty_source=True)
+        return 1
+
     def add_suggested_tags(
         self, asset_id: UUID, names: tuple[str, ...], *, confirmed: bool = False,
     ) -> int:

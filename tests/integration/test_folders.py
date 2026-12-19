@@ -167,3 +167,25 @@ def test_batch_rejects_pending_failed_or_unknown_and_rolls_back(
     with pytest.raises(LibraryError):
         service.remove_assets(folder.id, [assets[0].id, uuid4()])
     assert query.list_assets(folder_id=folder.id).items == (assets[0],)
+
+
+def test_move_selected_links_or_roll_back(library: Library, assets: tuple[Asset, ...]) -> None:
+    folders = FolderService(library)
+    a, b, c = [folders.create(name).id for name in ("早", "中", "晚")]
+    x, y, z = [asset.id for asset in assets]
+    assert folders.move_assets(None, a, [x, y]) == 2
+    assert folders.move_assets(None, b, [x, x]) == 1
+    assert folders.memberships(x) == (b,)
+    assert folders.move_assets(b, b, [x]) == 0
+    folders.add_assets(c, [x])
+    with pytest.raises(LibraryError, match="多重归类"):
+        folders.move_assets(None, a, [z, x])
+    assert not folders.memberships(z)
+    with pytest.raises(LibraryError, match="原文件夹"):
+        folders.move_assets(b, a, [x, y])
+    assert set(folders.memberships(x)) == {b, c}
+    assert folders.move_assets(b, a, [x]) == 1
+    assert set(folders.memberships(x)) == {a, c}
+    assert folders.move_assets(c, a, [x]) == 1
+    assert folders.memberships(x) == (a,)
+    assert AssetService(library).list_assets().total == 3

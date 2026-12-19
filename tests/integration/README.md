@@ -34,11 +34,52 @@ M5 的[规则服务](test_smart_folders.py)与[桌面测试](test_smart_desktop.
 
 M6 的[备份服务](test_backup.py)覆盖并发写入、强制退出、旧版升级、取消、校验和新目录保护。[桌面流程](test_backup_desktop.py)验证后台执行和手动切库。[压测脚本用例](test_m6_benchmark.py)只使用小型临时库。测试命令及验收结果见[M6 报告](../../docs/benchmarks/m6.md)。
 
-## R20 拖放归类
+## R20 拖放归类与图片操作
 
-[服务测试](test_folder_imports.py)验证目录导入、重复图、目标 UUID、并发和中断恢复。[落点测试](test_drop_targets.py)覆盖拖动手势、标记校验、禁区、展开与滚动。[桌面测试](test_folder_drop_desktop.py)使用临时合成图，核对目标打开、交集筛选清空、选区保留和未归类重试。内部拖放测试替换操作系统拖动循环，保留真实的 Qt 事件处理与后台服务。
+[重复选择](test_import_decisions.py)覆盖保留两者、回收站恢复、并发变更和副本恢复。[参考板](test_board_desktop.py)覆盖紧凑画布、右键、全屏和工具区切换。[服务测试](test_folder_imports.py)验证目录导入、重复图、目标 UUID、并发和中断恢复。[落点测试](test_drop_targets.py)覆盖拖动手势、标记校验、禁区、展开与滚动。[桌面测试](test_folder_drop_desktop.py)使用临时合成图，核对目标打开、交集筛选清空、选区保留和未归类重试。内部拖放测试替换操作系统拖动循环，保留真实的 Qt 事件处理与后台服务。
 
 ```powershell
 $env:QT_SCALE_FACTOR = '1.5'
-python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_folder_imports.py tests/integration/test_folder_drop_desktop.py tests/integration/test_drop_targets.py tests/integration/test_imports.py tests/integration/test_import_recovery.py tests/integration/test_folders.py tests/integration/test_desktop.py tests/integration/test_library_migration.py tests/integration/test_library_service.py tests/integration/test_backup.py tests/integration/test_m1_benchmark.py
+python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_folder_imports.py tests/integration/test_folder_drop_desktop.py tests/integration/test_drop_targets.py tests/integration/test_imports.py tests/integration/test_import_recovery.py tests/integration/test_folders.py tests/integration/test_desktop.py tests/integration/test_library_migration.py tests/integration/test_library_service.py tests/integration/test_backup.py tests/integration/test_m1_benchmark.py tests/integration/test_import_decisions.py tests/integration/test_board_desktop.py tests/integration/test_trash.py
+```
+
+## R21 右侧素材详情
+
+[归属查询](test_memberships.py)覆盖同名路径、直接归属和层级变化。[出处读取](test_provenance.py)核对 PNG、JPEG、WebP 字段，以及损坏包、路径、过长信息和原图校验。[桌面交互](test_details_desktop.py)在临时库里验证编辑、回滚、复制、过滤、快速切换、迟到结果和布局。下列命令还会回归网格、色板、归类与搜索。
+
+```powershell
+$env:QT_QPA_PLATFORM = 'offscreen'
+$env:QT_SCALE_FACTOR = '1.5'
+python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_details_desktop.py tests/integration/test_memberships.py tests/integration/test_provenance.py tests/integration/test_desktop.py tests/integration/test_palette_desktop.py tests/integration/test_folder_drop_desktop.py tests/integration/test_smart_desktop.py tests/integration/test_ai_desktop.py
+```
+
+## R01 自动开库与 R16 参考板
+
+[桌面启动](test_startup_desktop.py)将设置和素材库都放在临时目录中，含单独进程启动、切换、离线重连、库身份检查和设置写入失败。[参考板窗口](test_board_desktop.py)使用真实 Qt 视口和合成拖放事件，覆盖网格持续添加、本地文件、同图恢复、批次取消、非法载荷、容量及切库保护。[手柄测试](test_board_transforms.py)使用非对称图案核对镜像像素，检查拖动锚点、角度吸附、拉伸边界和重开结果。[旧库迁移](test_library_migration.py)、[备份恢复](test_backup.py)和[布局仓储](test_boards.py)验证旧版缺省值与有符号拉伸的往返。
+
+```powershell
+$env:QT_QPA_PLATFORM = 'offscreen'
+$env:QT_SCALE_FACTOR = '1.5'
+python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_board_desktop.py tests/integration/test_board_transforms.py tests/integration/test_startup_desktop.py tests/integration/test_duplicate_desktop.py tests/integration/test_folder_drop_desktop.py tests/integration/test_drop_targets.py tests/integration/test_desktop.py
+```
+
+## 主窗口看图与参考板窗口
+
+[大图与详情](test_details_desktop.py)覆盖双击、切图、返回选区、窄窗、编辑与迟到结果。[小地图](test_preview_map.py)覆盖缩放、拖动与清理。[窗口控件](test_board_chrome.py)、[视口位置](test_board_resize.py)和[参考板集成](test_board_desktop.py)覆盖顶边悬停、置顶、主窗口隐藏与最小化、尺寸调整、延迟加载、浏览导入、取消与重开。独立窗口测试同时核对 `transientParent()`，防止 Windows 隐藏所属窗口时 Qt 的 `isVisible()` 仍返回真。原生跨屏拖动和系统边缘调整需在实机另行复验。
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'
+$env:QT_SCALE_FACTOR='1.5'
+python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_desktop.py tests/integration/test_folder_drop_desktop.py tests/integration/test_details_desktop.py tests/integration/test_board_desktop.py tests/integration/test_board_chrome.py tests/integration/test_board_resize.py tests/integration/test_board_transforms.py tests/integration/test_preview_map.py tests/integration/test_ai_desktop.py tests/integration/test_duplicate_desktop.py
+```
+
+## 动态缩略图与侧栏
+
+[网格测试](test_gallery.py)覆盖不同宽高比、极端长图、末行留白、EXIF 转正、视口内的缩略图请求、选择和调整窗口时的定位。[侧栏测试](test_sidebar_appearance.py)在真实 Qt 控件中核对两列高亮、滚动、计数与展开。桌面基准按实际可见范围逐屏遍历。
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'
+$env:QT_SCALE_FACTOR='1.5'
+python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_desktop.py tests/integration/test_details_desktop.py tests/integration/test_folder_drop_desktop.py tests/integration/test_drop_targets.py tests/integration/test_m1_benchmark.py tests/integration/test_gallery.py tests/integration/test_sidebar_appearance.py tests/integration/test_smart_desktop.py tests/integration/test_ai_desktop.py
+python -X utf8 -m scripts.benchmark_m1 --count 104
 ```

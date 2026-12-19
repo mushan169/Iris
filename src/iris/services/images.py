@@ -28,13 +28,13 @@ class ImageService:
     def preview(self, asset_id: UUID) -> Raster:
         return render(self._library, self._info(asset_id), None)
 
-    def comparison(self, asset_id: UUID) -> Raster:
+    def comparison(self, asset_id: UUID, *, edge: int = 1440) -> Raster:
         """Read a verified original, limiting memory for side-by-side review."""
         info = self._info(asset_id)
         path = self._library.root / info.relative_path
         try:
             check_asset_file(path)
-            with decode_verified(path, info, edge=1440) as image:
+            with decode_verified(path, info, edge=edge) as image:
                 return Raster(image.width, image.height, image.tobytes())
         except OSError as exc:
             raise LibraryError("无法读取对比图片，请检查原图。") from exc

@@ -44,33 +44,39 @@ def _uuid(value: str) -> UUID:
     return key
 
 
-def _items(db: sqlite3.Connection, board_id: str) -> tuple[BoardItem, ...]:
-    rows = db.execute("""
-        SELECT i.id, i.asset_id, i.x, i.y, i.scale, i.rotation, i.z_order, a.imported_at, a.deleted_at
+def _items(db: sqlite3.Connection, board_id: str, *, with_stretch: bool = True) -> tuple[BoardItem, ...]:
+    # Inspection also reads v9–11 snapshots before any migration or restore.
+    axes = "i.stretch_x, i.stretch_y" if with_stretch else "1.0, 1.0"
+    rows = db.execute(f"""
+        SELECT i.id, i.asset_id, i.x, i.y, i.scale, i.rotation, i.z_order, a.imported_at, a.deleted_at,
+               {axes}
         FROM board_items i LEFT JOIN assets a ON a.id = i.asset_id
         WHERE i.board_id = ? ORDER BY i.z_order
     """, (board_id,))
     items = []
-    for key, asset, x, y, scale, rotation, z, imported, deleted in rows:
+    for key, asset, x, y, scale, rotation, z, imported, deleted, stretch_x, stretch_y in rows:
         if asset is not None and imported is None:
             raise LibraryError("参考板中存在尚未完成导入的素材。")
         items.append(BoardItem(
             _uuid(key), _uuid(asset) if asset is not None else None, x, y, scale, rotation, z,
             "missing" if asset is None else "trashed" if deleted is not None else "active",
+            stretch_x, stretch_y,
         ))
     return tuple(items)
 
 
-def verify_board_tables(db: sqlite3.Connection) -> None:
+def verify_board_tables(db: sqlite3.Connection, *, with_stretch: bool = True) -> None:
     # Even an empty library must have every placement column and both delete rules.
     db.execute("SELECT id, board_id, asset_id, x, y, scale, rotation, z_order FROM board_items LIMIT 0")
+    if with_stretch:
+        db.execute("SELECT stretch_x, stretch_y FROM board_items LIMIT 0")
     links = {(row[3], row[2], row[4], row[6]) for row in db.execute("PRAGMA foreign_key_list(board_items)")}
     if links != {("board_id", "boards", "id", "CASCADE"), ("asset_id", "assets", "id", "SET NULL")}:
         raise LibraryError("参考板关联缺少删除保护。")
     for key, name, folded, revision, updated in db.execute(
         "SELECT id, name, name_key, revision, updated_at FROM boards"
     ):
-        board = Board(_uuid(key), name, revision, _items(db, key)).validated()
+        board = Board(_uuid(key), name, revision, _items(db, key, with_stretch=with_stretch)).validated()
         if (board.name != name or board.name.casefold() != folded or revision == 0
                 or not isinstance(updated, str) or datetime.fromisoformat(updated).tzinfo is None):
             raise LibraryError("参考板记录无效。")
@@ -135,11 +141,12 @@ class SQLiteBoardRepository(LibraryRepository):
             # Replace only this snapshot, allowing layer swaps under the unique constraint.
             db.execute("DELETE FROM board_items WHERE board_id = ?", (key,))
             db.executemany("""
-                INSERT INTO board_items(id, board_id, asset_id, x, y, scale, rotation, z_order)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO board_items(
+                    id, board_id, asset_id, x, y, scale, rotation, z_order, stretch_x, stretch_y
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 (str(item.id), key, str(item.asset_id) if item.asset_id is not None else None,
-                 item.x, item.y, item.scale, item.rotation, item.z_order)
+                 item.x, item.y, item.scale, item.rotation, item.z_order, item.stretch_x, item.stretch_y)
                 for item in board.items
             ))
         return replace(board, revision=board.revision + 1)

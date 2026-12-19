@@ -191,7 +191,7 @@ def test_real_grid_gesture_keeps_multiple_items_and_expires_token(
     assert len(ids) == 2
     captured = []
     delivered = []
-    monkeypatch.setattr(window, "add_dropped_assets", lambda folder, keys: delivered.append((folder, keys)))
+    monkeypatch.setattr(window, "move_assets", lambda folder, keys: delivered.append((folder, keys)))
 
     class Enter(QDragEnterEvent):
         def source(self) -> QWidget:
@@ -216,7 +216,7 @@ def test_real_grid_gesture_keeps_multiple_items_and_expires_token(
     QTest.mouseMove(grid.viewport(), first + QPoint(35, 20))
     QTest.mouseRelease(grid.viewport(), left, pos=first + QPoint(35, 20))
     (actions, label, formats, token, accepted), = captured
-    assert accepted and actions == Qt.DropAction.CopyAction and label == "添加到 00 光影"
+    assert accepted and actions == Qt.DropAction.CopyAction and label == "移动到 00 光影"
     assert formats == [ASSET_MIME] and len(token) == 16
     assert window._selected_ids() == ids and grid.active_drag is None
     assert delivered == [(window.folders.folders[0].id, ids)]

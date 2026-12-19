@@ -64,6 +64,13 @@ def import_batch(
     heartbeat.timeout.connect(lambda: ticks.append(perf_counter()))
     start = perf_counter()
     heartbeat.start(20)
+    # Answer the first duplicate prompt as a user would, for this batch only.
+    def reuse_duplicates(_: object) -> None:
+        if window.import_dialog:
+            window.import_dialog.repeat.setChecked(True)
+            window.import_dialog.confirm.click()
+
+    window.conflict.connect(reuse_duplicates, Qt.ConnectionType.QueuedConnection)
     window.import_paths([source])
     wait_for(lambda: bool(finished), "batch completion", seconds=900)
     heartbeat.stop()
@@ -85,6 +92,18 @@ def import_batch(
         timer_gap_max_ms=round(intervals[-1], 2),
     )
     return report, end
+
+
+def _visible_end(grid: QListView, first: int) -> int:
+    """Count complete cells in display order, using the view's actual layout."""
+    viewport = grid.viewport().rect()
+    model = grid.model()
+    for row in range(first, model.rowCount()):
+        rect = grid.visualRect(model.index(row))
+        if not viewport.contains(rect):
+            # Even a cell taller than the viewport must be visited.
+            return row + 1 if row == first and viewport.intersects(rect) else row
+    return model.rowCount()
 
 
 def run_desktop(root: Path, count: int, source: Path | None) -> Session:
@@ -127,22 +146,30 @@ def run_desktop(root: Path, count: int, source: Path | None) -> Session:
         if errors or model.total != count:
             raise RuntimeError(f"Expected {count} assets, got {model.total}: {errors[:1]}")
 
-        # Scroll through full rows, never requesting a thumbnail from the test itself.
-        viewport, tile = grid.viewport().size(), grid.gridSize()
-        step = max(1, viewport.width() // tile.width()) * max(1, viewport.height() // tile.height())
-        for first in range(0, count, step):
-            stop = min(count, first + step)
-            if stop > model.rowCount():
+        # Only painting should request thumbnails. Each screen may have a different capacity.
+        first = 0
+        while first < count:
+            if first >= model.rowCount():
                 grid.scrollToBottom()
-                wait_for(lambda: model.rowCount() >= stop or bool(errors), f"page up to {stop}")
+                wait_for(lambda: model.rowCount() > first or bool(errors), f"page containing {first}")
+                if errors:
+                    raise RuntimeError(errors[0])
             grid.scrollTo(model.index(first), QListView.ScrollHint.PositionAtTop)
-            wait_for(lambda: ready.issuperset(range(first, stop)) or bool(errors),
+            loaded = model.rowCount()
+            stop = _visible_end(grid, first)
+            if stop == first:
+                raise RuntimeError(f"Grid failed to reveal item {first}")
+            wait_for(lambda: ready.issuperset(range(first, stop)) or model.rowCount() != loaded or bool(errors),
                      f"thumbnails {first}..{stop - 1}")
             if errors:
                 raise RuntimeError(errors[0])
+            if model.rowCount() != loaded:
+                # An incoming page can reflow the last row. Measure this screen again.
+                continue
             if first == 0:
                 metrics["first_tiles"] = stop
                 metrics["first_tiles_ms"] = round(1000 * (perf_counter() - start), 2)
+            first = stop
         metrics.update(grid_s=round(perf_counter() - start, 4), pages=len(pages), tiles=len(ready))
         if any(total != count for total in pages) or model.rowCount() != count:
             raise RuntimeError("Page count changed while browsing")

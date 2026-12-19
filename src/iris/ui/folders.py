@@ -5,18 +5,18 @@ from functools import partial
 from html import escape
 from uuid import UUID
 
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QResizeEvent
+from PySide6.QtCore import QEvent, QModelIndex, QPoint, QPointF, QRect, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QResizeEvent
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
-    QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from iris.domain.folders import Folder
 from iris.services import FolderService
 from iris.ui.controls import button
 from iris.ui.smart_folders import SmartMenu
-from iris.ui.style import icon
+from iris.ui.style import NAV_FOCUS, NAV_HOVER, NAV_SELECTED, NAV_SELECTED_HOVER, icon
 
 
 class FolderTree(QTreeWidget):
@@ -27,13 +27,72 @@ class FolderTree(QTreeWidget):
         self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.setHorizontalScrollMode(QTreeWidget.ScrollMode.ScrollPerPixel)
-        self.setColumnWidth(1, 36)
-        self.setIndentation(15)
+        self.setVerticalScrollMode(QTreeWidget.ScrollMode.ScrollPerPixel)
+        self.setIndentation(16)
+        self._hover_y: int | None = None
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover)
         self._depth = 0
+        self._largest_count = 0
         self.setUniformRowHeights(True)
         self.setAccessibleName("虚拟文件夹")
         self.items: dict[UUID, QTreeWidgetItem] = {}
         self.currentItemChanged.connect(self.reveal_current)
+
+    def viewportEvent(self, event: QEvent) -> bool:
+        # Both columns and the expansion arrow share a single hover target.
+        if event.type() in (QEvent.Type.HoverEnter, QEvent.Type.HoverMove):
+            self._hover_y = event.position().toPoint().y()
+        elif event.type() == QEvent.Type.HoverLeave:
+            self._hover_y = None
+            self.viewport().update()
+        return super().viewportEvent(event)
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        if dx or self._hover_y is not None:
+            self.viewport().update()
+
+    def drawRow(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        # Paint visible rows as one rounded surface. Keep Qt's native item geometry,
+        # hit testing, keyboard navigation and accessibility for both columns.
+        item = self.itemFromIndex(index)
+        row = option.rect
+        name = self.visualRect(index)
+        count = self.visualRect(index.siblingAtColumn(1))
+        enabled = self.isEnabled() and not item.isDisabled()
+        selected = item.isSelected()
+        hovered = enabled and self._hover_y is not None and row.top() <= self._hover_y <= row.bottom()
+        focused = self.hasFocus() and self.currentItem() is item
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if selected or hovered or focused:
+            fill = NAV_SELECTED_HOVER if hovered else NAV_SELECTED
+            if not selected:
+                fill = NAV_HOVER if hovered else "transparent"
+            painter.setBrush(QColor(fill))
+            painter.setPen(QPen(QColor(NAV_FOCUS), 1) if focused else Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(row.toRectF().adjusted(0.5, 1.5, -0.5, -1.5), 7, 7)
+
+        if not enabled:
+            painter.setOpacity(0.5)
+        if item.childCount():
+            painter.save()
+            painter.translate(name.left() - self.indentation() / 2, row.center().y())
+            if item.isExpanded():
+                painter.rotate(90)
+            painter.setPen(QPen(QColor("#babac6"), 1.5, Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.drawPolyline(QPolygonF([QPointF(-1.5, -3), QPointF(1.5, 0), QPointF(-1.5, 3)]))
+            painter.restore()
+        item.icon(0).paint(painter, QRect(name.left(), row.top(), 17, row.height()))
+        name.adjust(23, 0, -4, 0)
+        painter.setPen(QColor("#f2edff" if selected else "#d6d6e2"))
+        label = option.fontMetrics.elidedText(item.text(0), Qt.TextElideMode.ElideRight, name.width())
+        painter.drawText(name, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
+        painter.setPen(QColor("#cfc4f6" if selected else "#a6a8b5"))
+        painter.drawText(count.adjusted(0, 0, -9, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                         item.text(1))
+        painter.restore()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -44,7 +103,8 @@ class FolderTree(QTreeWidget):
 
     def _fit_names(self) -> None:
         # Keep a readable name even if indentation takes up the whole viewport.
-        required = self.indentation() * self._depth + 108
+        required = self.indentation() * self._depth + 86
+        self.setColumnWidth(1, max(36, self.fontMetrics().horizontalAdvance(str(self._largest_count)) + 12))
         self.setColumnWidth(0, max(self.viewport().width() - self.columnWidth(1), required))
 
     def reveal_current(self) -> None:
@@ -60,7 +120,8 @@ class FolderTree(QTreeWidget):
         self.clear()
         self.items.clear()
         self._depth = 0
-        symbol = icon("folder", "#bcb1ec")
+        symbol = icon("folder", "#bcb4d9")
+        self._largest_count = 0
         for folder in folders:
             # Parents come first. Omitting a parent also excludes every descendant.
             if folder.id == exclude or (folder.parent_id and folder.parent_id not in self.items):
@@ -73,8 +134,7 @@ class FolderTree(QTreeWidget):
             item.setData(0, Qt.ItemDataRole.UserRole, folder)
             item.setIcon(0, symbol)
             item.setToolTip(0, f"<qt>{escape(folder.name)}</qt>")
-            item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            item.setForeground(1, QColor("#a6a8b5"))
+            self._largest_count = max(self._largest_count, folder.asset_count)
             item.setExpanded(folder.id not in collapsed)
             self.items[folder.id] = item
         self._fit_names()
@@ -85,13 +145,15 @@ class FolderTree(QTreeWidget):
 
 
 class FolderPicker(QDialog):
-    def __init__(self, parent: QWidget, folders: tuple[Folder, ...], moving: Folder | None) -> None:
+    def __init__(
+        self, parent: QWidget, folders: tuple[Folder, ...], moving: Folder | None, *, move_assets: bool = False,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("移动文件夹" if moving else "添加到文件夹")
+        self.setWindowTitle("移动素材" if move_assets else "移动文件夹" if moving else "添加到文件夹")
         self.resize(380, 420)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
-        layout.addWidget(QLabel("选择新的上级" if moving else "选择要添加到的文件夹"))
+        layout.addWidget(QLabel("选择目标文件夹" if move_assets else "选择新的上级" if moving else "选择要添加到的文件夹"))
         self.tree = FolderTree()
         self.tree.populate(folders, moving.id if moving else None)
         if moving:
@@ -105,7 +167,7 @@ class FolderPicker(QDialog):
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
         actions.addWidget(cancel)
-        self.confirm = button("移动" if moving else "添加", "folder", "primary")
+        self.confirm = button("移动" if moving or move_assets else "添加", "folder", "primary")
         self.confirm.setEnabled(bool(self.tree.selectedItems()))
         self.confirm.setDefault(True)
         self.confirm.clicked.connect(self.accept)
@@ -137,20 +199,20 @@ class FolderPanel(QWidget):
         layout.setSpacing(5)
         scopes = QHBoxLayout()
         scopes.setSpacing(4)
-        self.all_assets = button("全部素材", "image", "scope")
+        self.all_assets = button("全部素材", "image", "folderLink")
         self.all_assets.setCheckable(True)
         self.all_assets.clicked.connect(self.show_all)
         scopes.addWidget(self.all_assets, 1)
-        self.trash = button("回收站", "trash", "scope")
+        self.trash = button("回收站", "trash", "folderLink")
         self.trash.setCheckable(True)
         self.trash.clicked.connect(self.show_trash)
         scopes.addWidget(self.trash, 1)
         layout.addLayout(scopes)
-        self.boards = button("  参考板", "board", "allAssets")
+        self.boards = button("参考板", "board", "folderLink")
         self.boards.setToolTip("打开参考板，或将选中的素材带入画布")
         layout.addWidget(self.boards)
         self.smart = SmartMenu()
-        self.smart_new = button("", "plus", "flat")
+        self.smart_new = button("", "plus", "folderTool")
         self.smart_new.setFixedWidth(30)
         self.smart_new.setToolTip("用当前筛选新建智能文件夹")
         self.smart_new.setAccessibleName("新建智能文件夹")
@@ -161,13 +223,13 @@ class FolderPanel(QWidget):
         layout.addLayout(saved)
         layout.addSpacing(4)
         bar = QHBoxLayout()
-        bar.setContentsMargins(10, 0, 0, 0)
+        bar.setContentsMargins(14, 0, 0, 0)
         label = QLabel("虚拟文件夹")
-        label.setObjectName("muted")
+        label.setObjectName("folderHeading")
         bar.addWidget(label)
         bar.addStretch()
-        self.more = button("", "more", "flat")
-        self.create = button("", "plus", "flat")
+        self.more = button("", "more", "folderTool")
+        self.create = button("", "plus", "folderTool")
         for control, title in [(self.more, "管理当前文件夹"), (self.create, "新建顶层文件夹")]:
             control.setToolTip(title)
             control.setAccessibleName(title)
@@ -192,17 +254,20 @@ class FolderPanel(QWidget):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context)
         layout.addWidget(self.tree, 1)
-        self.edit_info = button("编辑素材信息", "edit")
+        rule = QLabel()
+        rule.setFixedHeight(1)
+        rule.setObjectName("rule")
+        layout.addWidget(rule)
+        self.edit_info = button("编辑素材信息", "edit", "folderLink")
         self.edit_info.setToolTip("编辑选中素材的信息 (Ctrl+E)")
         layout.addWidget(self.edit_info)
-        self.add = button("添加到文件夹…", "folder")
-        self.remove = button("从当前文件夹移出", "minus", "flat")
+        self.add = button("添加到文件夹…", "folder", "folderLink")
+        self.remove = button("从当前文件夹移出", "minus", "folderLink")
         self.add.clicked.connect(self._add)
         self.remove.clicked.connect(self._remove)
         layout.addWidget(self.add)
         layout.addWidget(self.remove)
-        self.move_to_trash = button("移至回收站", "trash", "flat")
-        self.move_to_trash.setToolTip("将选中的素材从所有视图移至回收站 (Delete)")
+        self.move_to_trash = button("移至回收站", "trash", "folderLink")
         self.restore = button("恢复素材", "restore", "primary")
         self.purge = button("永久删除…", "trash", "danger")
         self.purge.setIcon(icon("trash", "#ffaea5"))
@@ -255,7 +320,7 @@ class FolderPanel(QWidget):
         self.all_assets.setChecked(not active and not self.in_trash and not self.smart.active)
         self.trash.setChecked(self.in_trash)
         self.boards.setVisible(not self.in_trash)
-        self.boards.setText(f"  参考板   ·   {self.selection_count} 张" if self.selection_count else "  参考板")
+        self.boards.setText(f"参考板   ·   {self.selection_count} 张" if self.selection_count else "参考板")
         self.smart.setVisible(not self.in_trash)
         self.smart_new.setVisible(not self.in_trash)
         for action in (self.edit_info, self.add, self.move_to_trash):
@@ -268,6 +333,8 @@ class FolderPanel(QWidget):
         self.edit_info.setEnabled(self.selection_count > 0)
         self.edit_info.setText("批量编辑信息" if self.selection_count > 1 else "编辑素材信息")
         self.add.setEnabled(self.selection_count > 0 and bool(self.folders))
+        self.remove.setToolTip("仅解除当前归类，保留原图和其他归类 (Delete)")
+        self.move_to_trash.setToolTip("从所有文件夹移至回收站" if active else "移至回收站 (Delete)")
         self.remove.setVisible(active)
         self.remove.setEnabled(self.selection_count > 0)
 

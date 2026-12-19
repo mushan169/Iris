@@ -31,6 +31,9 @@ class BoardItem:
     rotation: float
     z_order: int
     status: Literal["active", "trashed", "missing"] = "active"
+    # Signed factors in image-local axes, independent of the uniform scale.
+    stretch_x: float = 1.0
+    stretch_y: float = 1.0
 
     def validate(self) -> None:
         if not isinstance(self.id, UUID) or self.status not in ("active", "trashed", "missing"):
@@ -45,10 +48,12 @@ class BoardItem:
             or not -MAX_COORDINATE <= self.x <= MAX_COORDINATE
             or not -MAX_COORDINATE <= self.y <= MAX_COORDINATE
             or not MIN_SCALE <= self.scale <= MAX_SCALE
+            or any(type(v) not in (int, float) or not MIN_SCALE <= abs(v) <= MAX_SCALE
+                   for v in (self.stretch_x, self.stretch_y))
             or not -360 <= self.rotation <= 360
             or type(self.z_order) is not int
         ):
-            raise LibraryError("参考板坐标、缩放、旋转角度或层级无效。")
+            raise LibraryError("参考板坐标、缩放、拉伸、旋转角度或层级无效。")
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,7 +6,6 @@ from uuid import UUID, uuid4
 
 from iris.domain.assets import (
     Asset, AssetOrder, AssetPage, AssetQuery, ImageInfo, ImportOperation, ImportReservation,
-    TrashedAssetError,
 )
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
@@ -35,8 +34,7 @@ def _asset(row: sqlite3.Row) -> Asset:
         height=row["height"],
         byte_size=row["byte_size"],
     )
-    if row["relative_path"] != image.relative_path.as_posix():
-        raise LibraryError("原图路径与素材指纹不一致。")
+    image = image.stored(UUID(row["id"]), row["relative_path"])
     return Asset(
         id=UUID(row["id"]),
         image=image,
@@ -104,11 +102,15 @@ class SQLiteAssetRepository(LibraryRepository):
         with self._connect(write=True) as db:
             # BEGIN IMMEDIATE serializes the decision and both inserts across writers.
             row = db.execute(
-                f"SELECT {_COLUMNS} FROM assets AS a WHERE sha256 = ?", (image.sha256,)
-            ).fetchone()
+                f"SELECT {_COLUMNS} FROM assets AS a WHERE sha256 = ? "
+                "ORDER BY imported_at IS NULL, deleted_at IS NOT NULL, "
+                "EXISTS (SELECT 1 FROM asset_folders WHERE asset_id = a.id AND folder_id = ?) DESC, "
+                "deleted_at DESC, imported_at, id LIMIT 1",
+                (image.sha256, str(folder_id) if folder_id else None),
+            ).fetchone() if image.copy_id is None else None
             now = datetime.now(UTC)
             if row is None:
-                asset = Asset(uuid4(), image, now, None)
+                asset = Asset(image.copy_id or uuid4(), image, now, None)
                 db.execute(
                     """
                     INSERT INTO assets (id, sha256, relative_path, name, format, width,
@@ -123,8 +125,6 @@ class SQLiteAssetRepository(LibraryRepository):
                 )
             else:
                 asset = _asset(row)
-                if asset.deleted_at is not None:
-                    raise TrashedAssetError("相同图片已在回收站，请先恢复。")
                 previous = db.execute(
                     _OPERATIONS + " WHERE o.asset_id = ? AND o.state IN ('pending', 'completed')",
                     (str(asset.id),),
@@ -227,11 +227,19 @@ class SQLiteAssetRepository(LibraryRepository):
             found = {item.id: item for item in map(_asset, rows)}
         return tuple(found[key] for key in ids if key in found)
 
+    def rename(self, asset_id: UUID, name: str) -> None:
+        with self._connect(write=True) as db:
+            if not db.execute(
+                "UPDATE assets SET name = ? WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL",
+                (name, str(asset_id)),
+            ).rowcount:
+                raise LibraryError("素材不可用，请刷新后重试。")
+
     def find_by_sha256(self, sha256: str) -> Asset | None:
         with self._connect() as db:
             row = db.execute(
                 f"SELECT {_COLUMNS} FROM assets AS a WHERE sha256 = ? "
-                "AND imported_at IS NOT NULL AND deleted_at IS NULL",
+                "AND imported_at IS NOT NULL AND deleted_at IS NULL ORDER BY imported_at, id LIMIT 1",
                 (sha256,),
             ).fetchone()
             return _asset(row) if row is not None else None

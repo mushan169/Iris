@@ -141,6 +141,7 @@ class MetadataPanel(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFixedWidth(302)
         self.data: MetadataSelection | None = None
+        self.adopting_source = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 16, 0, 14)
         layout.setSpacing(8)
@@ -196,7 +197,7 @@ class MetadataPanel(QWidget):
         QShortcut(QKeySequence("Esc"), self, activated=self.cancelled.emit)
         self.hide()
 
-    def populate(self, data: MetadataSelection, name: str) -> None:
+    def populate(self, data: MetadataSelection, name: str, source_draft: str | None = None) -> None:
         self.data = data
         count = len(data.asset_ids)
         self.title.setText("素材信息" if count == 1 else f"批量编辑  ·  {count} 张")
@@ -208,12 +209,20 @@ class MetadataPanel(QWidget):
         self.tags.populate(data)
         self.author.populate(data.author)
         self.source.populate(data.source_url)
+        self.adopting_source = bool(source_draft and not data.source_url and count == 1)
+        if self.adopting_source:
+            self.source.input.setText(source_draft)
         self.note.populate(data.note)
         self.error.hide()
         self.setEnabled(True)
         self.show()
         self.scroll.verticalScrollBar().setValue(0)
-        self.tags.entry.setFocus()
+        if source_draft is not None:
+            self.source.input.setFocus()
+            self.source.input.setCursorPosition(0)
+            self.scroll.ensureWidgetVisible(self.source)
+        else:
+            self.tags.entry.setFocus()
 
     def changes(self) -> MetadataPatch:
         assert self.data is not None

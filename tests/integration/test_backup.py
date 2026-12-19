@@ -60,7 +60,7 @@ def test_round_trip_keeps_trash_annotations_boards_and_rebuilds_cache(
     saved = meta.read([first.id])
     rule = SmartFolderService(library).create("高分", AssetQuery(rating=4), folder_id=folder.id)
     board = BoardService(library).save(Board(uuid4(), "构图", 0, (
-        BoardItem(uuid4(), second.id, 4, -2, 1, 30, 0),
+        BoardItem(uuid4(), second.id, 4, -2, 1, 30, 0, stretch_x=-1.5, stretch_y=0.75),
     )))
     thumb = ImageService(library).thumbnail(first.id)
     TrashService(library).move_to_trash([second.id])
@@ -95,6 +95,25 @@ def test_round_trip_keeps_trash_annotations_boards_and_rebuilds_cache(
     assert AssetService(library).list_assets(trashed=True).total == 1
     for asset in (first, second):
         assert (copy.root / asset.image.relative_path).read_bytes() == (tmp_path / asset.image.name).read_bytes()
+
+
+def test_restore_v11_board_keeps_original_layout_and_snapshot(library: Library, tmp_path: Path) -> None:
+    service = BackupService()
+    asset = AssetService(library).list_assets().items[0]
+    item = BoardItem(uuid4(), asset.id, 4, -2, 2.75, 30, 0)
+    board = BoardService(library).save(Board(uuid4(), "构图", 0, (item,)))
+    backup = service.create(library, tmp_path / "v11").root
+    with transaction(backup / "snapshot.db", write=True) as db:
+        db.execute("ALTER TABLE board_items DROP COLUMN stretch_x")
+        db.execute("ALTER TABLE board_items DROP COLUMN stretch_y")
+        db.execute("PRAGMA user_version = 11")
+    _reindex(backup, schema_version=11)
+    before = _hashes(backup)
+    assert service.verify(backup).schema_version == 11
+    result = service.restore(backup, tmp_path / "升级副本")
+    assert result.schema_version == SCHEMA_VERSION
+    assert _hashes(backup) == before
+    assert BoardService(LibraryService().open(result.root)).get(board.id) == board
 
 
 def test_empty_library_and_older_schema_upgrade_copy_only(library: Library, tmp_path: Path) -> None:

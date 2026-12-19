@@ -47,6 +47,8 @@ def inventory(
         for asset_id, name, digest, fmt, width, height, size, relative, created, imported, trashed in rows:
             task.check()
             image = ImageInfo(name, digest, fmt, width, height, size)
+            if version >= 11:
+                image = image.stored(UUID(asset_id), relative)
             if (not isinstance(asset_id, str) or str(UUID(asset_id)) != asset_id
                     or image.relative_path.as_posix() != relative):
                 raise LibraryError("素材标识或原图路径与素材指纹不一致。")

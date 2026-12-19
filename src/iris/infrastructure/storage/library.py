@@ -198,6 +198,9 @@ def check_asset_file(path: Path) -> None:
 
 
 class LocalLibraryStore:
+    def __init__(self, *, expected_id: UUID | None = None) -> None:
+        self._expected_id = expected_id
+
     def create(self, library: Library) -> None:
         root = library.root
         try:
@@ -224,6 +227,10 @@ class LocalLibraryStore:
     def load(self, root: Path) -> Library:
         try:
             with library_access(root) as library:
+                # A removable drive letter may now point at another library.
+                # Compare under the manifest lock before any database migration.
+                if self._expected_id is not None and self._expected_id != library.id:
+                    raise LibraryError("原路径下的素材库已更换。")
                 verify_database(root / "library.db", library.id)
                 return library
         except (OSError, ValueError, sqlite3.Error) as exc:

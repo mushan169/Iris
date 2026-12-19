@@ -95,7 +95,8 @@ class DuplicateDialog(QDialog):
         self._closing = False
         self._pairs: tuple[DuplicatePair, ...] = ()
         self._position = 0
-        self.moved = 0
+        self.moved_ids: list[UUID] = []
+        self.protected: set[UUID] = set()
         self.stale = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 18, 22, 16)
@@ -264,10 +265,19 @@ class DuplicateDialog(QDialog):
         dialog.deleteLater()
         return accepted
 
+    @property
+    def moved(self) -> int:
+        return len(self.moved_ids)
+
     def _move(self, card: _Card) -> None:
         selected = card.asset
         keep = (self.left if card is self.right else self.right).asset
-        if self._action or not selected or not keep or not self._confirm(card.side, selected):
+        if self._action or not selected or not keep:
+            return
+        if selected.id in self.protected:
+            self.status.setText("请先保存参考板或移出刚添加的图片，再将素材移至回收站。")
+            return
+        if not self._confirm(card.side, selected):
             return
         self._busy("move")
         self.status.setText("正在核验两张原图并移入回收站…")
@@ -279,7 +289,7 @@ class DuplicateDialog(QDialog):
     def _finished(self, key: object, result: object, error: str) -> None:
         self._busy("")
         if isinstance(key, UUID) and not error:
-            self.moved += 1
+            self.moved_ids.append(key)
         if error and key != "scan":
             self.stale = True
         if self._closing:

@@ -228,6 +228,11 @@ class Footer(QWidget):
         self.large.clicked.connect(lambda: self.zoom.setValue(self.zoom.value() + 28))
         for control in (self.small, self.zoom, self.large):
             layout.addWidget(control)
+        self.inspector = button("素材详情", "inspector", "colorSwitch")
+        self.inspector.setCheckable(True)
+        self.inspector.setToolTip("展开或收起右侧素材详情")
+        self.inspector.hide()
+        layout.addWidget(self.inspector)
         self.busy(False)
 
     def busy(self, importing: bool) -> None:

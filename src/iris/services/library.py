@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from iris.domain.library import Library, LibraryError, LibraryStore
 from iris.domain.trash import PurgeRecovery
@@ -24,6 +24,11 @@ def _root_path(root: str | Path) -> Path:
 class LibraryService:
     def __init__(self, store: LibraryStore | None = None) -> None:
         self._store = store if store is not None else LocalLibraryStore()
+
+    @classmethod
+    def for_reopen(cls, expected_id: UUID) -> "LibraryService":
+        """Only reopen the previously selected local library at this path."""
+        return cls(LocalLibraryStore(expected_id=expected_id))
 
     def create(self, root: str | Path, name: str | None = None) -> Library:
         """Create a new library in an empty or missing directory."""

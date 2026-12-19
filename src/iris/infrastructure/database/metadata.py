@@ -56,7 +56,7 @@ class SQLiteMetadataRepository(LibraryRepository):
         with self._connect() as db:
             return tuple(row[0] for row in db.execute("SELECT name FROM tags ORDER BY name_key"))
 
-    def read(self, asset_ids: tuple[UUID, ...]) -> MetadataSelection:
+    def read(self, asset_ids: tuple[UUID, ...], *, assigned_only: bool = False) -> MetadataSelection:
         with self._connect() as db:
             common = {}
             counts: Counter[str] = Counter()
@@ -75,6 +75,13 @@ class SQLiteMetadataRepository(LibraryRepository):
                             if value != row[key]:
                                 common[key] = None
                 _check_count(found, len(ids))
+                if assigned_only and len(asset_ids) == 1:
+                    # Browsing one image must not load the library's entire tag vocabulary.
+                    tags = tuple(TagUsage(row[0], 1) for row in db.execute(
+                        "SELECT t.name FROM asset_tags AS a JOIN tags AS t ON a.tag_id = t.id "
+                        "WHERE a.asset_id = ? ORDER BY t.name_key", ids,
+                    ))
+                    return MetadataSelection(asset_ids=asset_ids, tag_usage=tags, **common)
                 for tag_id, count in db.execute(
                     "SELECT tag_id, count(*) FROM asset_tags "
                     f"WHERE asset_id IN ({placeholders}) GROUP BY tag_id", ids,
@@ -83,10 +90,13 @@ class SQLiteMetadataRepository(LibraryRepository):
             tags = tuple(
                 TagUsage(name, counts[key])
                 for key, name in db.execute("SELECT id, name FROM tags ORDER BY name_key")
+                if not assigned_only or key in counts
             )
         return MetadataSelection(asset_ids=asset_ids, tag_usage=tags, **common)
 
-    def update(self, asset_ids: tuple[UUID, ...], patch: MetadataPatch) -> None:
+    def update(
+        self, asset_ids: tuple[UUID, ...], patch: MetadataPatch, *, require_empty_source: bool = False,
+    ) -> None:
         fields = (patch.rating, patch.author, patch.source_url, patch.note)
         with self._connect(write=True) as db:
             additions = [_tag_id(db, name, create=True) for name in patch.add_tags]
@@ -95,6 +105,10 @@ class SQLiteMetadataRepository(LibraryRepository):
                 visible = f"imported_at IS NOT NULL AND deleted_at IS NULL AND id IN ({placeholders})"
                 found = db.execute(f"SELECT count(*) FROM assets WHERE {visible}", ids).fetchone()[0]
                 _check_count(found, len(ids))
+                if require_empty_source and db.execute(
+                    f"SELECT 1 FROM assets WHERE {visible} AND source_url <> '' LIMIT 1", ids,
+                ).fetchone():
+                    raise LibraryError("来源已被更新，请取消编辑并重新查看素材。")
                 if any(field is not None for field in fields):
                     db.execute(
                         "UPDATE assets SET rating = coalesce(?, rating), author = coalesce(?, author), "

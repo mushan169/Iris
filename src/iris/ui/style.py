@@ -7,7 +7,32 @@ from PySide6.QtGui import (
     QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
 )
 
-STYLE = """
+NAV_HOVER = "#303139"
+NAV_SELECTED = "#3c3753"
+NAV_SELECTED_HOVER = "#47405f"
+NAV_FOCUS = "#a796e4"
+
+_NAVIGATION = f"""
+QPushButton#folderLink, QPushButton#folderTool {{
+    color: #d6d6e2; background: transparent; border: 1px solid transparent; border-radius: 7px;
+}}
+QPushButton#folderLink {{ text-align: left; padding: 0 3px 0 14px; }}
+QPushButton#folderTool {{ padding: 0; }}
+QPushButton#folderLink:hover, QPushButton#folderTool:hover {{ background: {NAV_HOVER}; }}
+QPushButton#folderLink:checked {{ color: #f2edff; background: {NAV_SELECTED}; }}
+QPushButton#folderLink:checked:hover, QPushButton#folderLink:pressed, QPushButton#folderTool:pressed {{
+    background: {NAV_SELECTED_HOVER};
+}}
+QPushButton#folderLink:focus, QPushButton#folderTool:focus {{ border-color: {NAV_FOCUS}; }}
+QPushButton#folderLink:disabled, QPushButton#folderTool:disabled {{
+    color: #838592; background: transparent; border-color: transparent;
+}}
+QLabel#folderHeading {{ color: #a6a8b5; font-size: 12px; font-weight: 600; }}
+QTreeWidget {{ background: transparent; border: none; outline: none; show-decoration-selected: 1; }}
+QTreeWidget::item {{ height: 36px; }}
+"""
+
+STYLE = _NAVIGATION + """
 QMainWindow, QDialog, QWidget#canvas, QListView { background: #17181d; }
 QWidget { color: #f3f3f7; font-family: "Microsoft YaHei UI"; font-size: 13px; }
 QWidget#header { background: #202126; border-bottom: 1px solid #303138; }
@@ -39,6 +64,26 @@ QWidget#footer { background: #202126; border-top: 1px solid #303138; }
 QWidget#sidebar { background: #1e1f25; border-right: 1px solid #303138; }
 QWidget#metadata { background: #1e1f25; border-left: 1px solid #303138; }
 QWidget#fields, QWidget#metadata QScrollArea { background: #1e1f25; border: none; }
+QWidget#inspector { background: #1e1f25; border-left: 1px solid #34353e; }
+QWidget#inspector QScrollArea, QWidget#detailFields { background: #1e1f25; border: none; }
+QLabel#detailTitle { font-weight: 600; font-size: 15px; }
+QLabel#detailLabel { color: #a6a8b5; font-size: 12px; }
+QLabel#detailAccent { color: #c9baff; font-size: 12px; }
+QWidget#inspector QPushButton { min-height: 24px; padding: 0 5px; border-radius: 5px; }
+QWidget#inspector QPushButton#detailAction {
+    color: #c9baff; background: transparent; border-color: transparent; font-size: 12px; padding: 0 3px;
+}
+QWidget#inspector QPushButton#detailHex {
+    background: transparent; border-color: transparent; text-align: left;
+    font-family: "Consolas"; font-size: 12px; padding: 0 2px; color: #d5d6e2;
+}
+QWidget#inspector QPushButton#detailFolder {
+    text-align: left; color: #e0d8ff; background: #2b2938; border-color: #373449; min-height: 28px;
+}
+QWidget#inspector QPushButton#detailFolder:hover, QWidget#inspector QPushButton#detailHex:hover,
+QWidget#inspector QPushButton#detailAction:hover { background: #393549; }
+QWidget#inspector QPushButton#detailFolder:focus, QWidget#inspector QPushButton#detailHex:focus,
+QWidget#inspector QPushButton#detailAction:focus { border-color: #a793f5; }
 QLabel#editTitle { font-size: 17px; font-weight: 600; }
 QWidget#compareCard { background: #22232a; border: 1px solid #393a43; border-radius: 10px; }
 QLabel#compareDistance { color: #d7cbff; background: #39334e; padding: 5px 10px; border-radius: 6px; }
@@ -61,18 +106,6 @@ QPushButton#star { min-height: 28px; }
 QPushButton#clearField:hover, QPushButton#star:hover { background: #393747; color: #ded4ff; }
 QPushButton#clearField:focus, QPushButton#star:focus { border-color: #a793f5; }
 QListWidget#tagList { background: transparent; }
-QPushButton#allAssets { text-align: left; padding-left: 12px; background: transparent; border-color: transparent; }
-QPushButton#allAssets:hover { background: #303139; }
-QPushButton#allAssets:checked { background: #38334d; color: #e0d8ff; }
-QPushButton#allAssets:focus { border-color: #9d8ce9; }
-QPushButton#scope { background: transparent; border-color: transparent; padding: 0 3px; }
-QPushButton#scope:checked { background: #38334d; color: #e0d8ff; }
-QPushButton#scope:hover { background: #303139; }
-QPushButton#scope:focus { border-color: #9d8ce9; }
-QTreeWidget { background: transparent; border: none; outline: none; show-decoration-selected: 1; }
-QTreeWidget::item { height: 34px; color: #d1d2dc; }
-QTreeWidget::item:hover { background: #303139; }
-QTreeWidget::item:selected { background: #38334d; color: #e0d8ff; }
 QLineEdit { background: #22232a; border: 1px solid #676378; padding: 7px; border-radius: 4px; }
 QLabel#brand { font-family: "Segoe UI"; font-size: 22px; font-weight: 700; }
 QLabel#title { font-size: 24px; font-weight: 600; }
@@ -101,18 +134,24 @@ QMenu::item:selected { background: #48425e; }
 QMenu::item:disabled { color: #81838e; }
 QPlainTextEdit { background: #22232a; border: 1px solid #393a43; padding: 8px; }
 QListView, QGraphicsView { outline: none; border: none; }
-QScrollBar:vertical { background: transparent; width: 10px; }
-QScrollBar::handle:vertical { background: #494a55; border-radius: 4px; min-height: 24px; }
-QScrollBar::handle:vertical:disabled { background: transparent; }
+QAbstractScrollArea::corner { background: transparent; }
+QScrollBar { background: transparent; border: none; }
+QScrollBar:vertical { width: 10px; }
+QScrollBar:horizontal { height: 10px; }
+QScrollBar::handle { background: #51525e; border-radius: 3px; margin: 2px; }
+QScrollBar::handle:vertical { min-height: 26px; }
+QScrollBar::handle:horizontal { min-width: 26px; }
+QScrollBar::handle:hover { background: #777985; }
+QScrollBar::handle:pressed { background: #a296cc; }
+QScrollBar::handle:disabled { background: transparent; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QTreeWidget QScrollBar:horizontal { background: transparent; height: 9px; }
-QTreeWidget QScrollBar::handle:horizontal { background: #494a55; border-radius: 4px; min-width: 24px; }
-QTreeWidget QScrollBar::add-line:horizontal, QTreeWidget QScrollBar::sub-line:horizontal { width: 0; }
-QTreeWidget QScrollBar::add-page:horizontal, QTreeWidget QScrollBar::sub-page:horizontal { background: transparent; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QSlider::groove:horizontal { background: #494a55; height: 4px; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #ac99f7; border-radius: 2px; }
 QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #d5caff; }
+QSlider::handle:horizontal:hover { background: #ebe5ff; }
+QSlider::handle:horizontal:pressed { background: #beadff; }
 QProgressBar { background: #434550; border-radius: 3px; border: none; }
 QProgressBar::chunk { background: #b9a7ff; border-radius: 3px; }
 QToolTip { background: #303139; border: 1px solid #494a55; color: white; padding: 4px; }
@@ -147,6 +186,11 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
         elif name == "board":
             for x, y, w, h in ((3, 3, 8, 12), (14, 3, 7, 7), (14, 13, 7, 8), (3, 18, 8, 3)):
                 p.drawRoundedRect(QRectF(x, y, w, h), 1, 1)
+        elif name == "inspector":
+            p.drawRoundedRect(QRectF(2, 4, 20, 16), 2, 2)
+            _line(p, (14, 4), (14, 20))
+            for y in (9, 13):
+                _line(p, (17, y), (19, y))
         elif name == "tag":
             _line(p, (3, 3), (12, 3), (22, 13), (13, 22), (3, 12), (3, 3))
             p.drawEllipse(QPointF(8, 8), 1.3, 1.3)
@@ -187,6 +231,9 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
         elif name == "edit":
             _line(p, (4, 15), (16, 3), (21, 8), (9, 20), (3, 21), (4, 15))
             _line(p, (13, 6), (18, 11))
+        elif name == "menu":
+            for y in (6, 12, 18):
+                _line(p, (3, y), (21, y))
         elif name == "more":
             p.setBrush(QColor(color))
             for x in (4, 12, 20):
@@ -222,6 +269,14 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
             _line(p, (5, 12), (19, 12))
             if name == "plus":
                 _line(p, (12, 5), (12, 19))
+        elif name == "back":
+            _line(p, (10, 5), (3, 12), (10, 19))
+            _line(p, (3, 12), (21, 12))
+        elif name == "fit":
+            p.drawRoundedRect(QRectF(3, 3, 18, 18), 2, 2)
+            _line(p, (7, 13), (7, 17), (11, 17))
+            _line(p, (13, 7), (17, 7), (17, 11))
+            _line(p, (7, 17), (17, 7))
         elif name in {"prev", "next"}:
             if name == "next":
                 p.translate(24, 0)

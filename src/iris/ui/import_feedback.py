@@ -20,6 +20,7 @@ _REASONS = {
     "invalid_source": "无效的来源文件", "invalid_image": "格式不支持或图片损坏",
     "library_busy": "素材库正忙，请稍后重试", "copy_failed": "复制失败，请检查磁盘空间和权限",
     "source_changed": "源文件已变更", "target_conflict": "已有原图与记录冲突",
+    "library_error": "无法核验或写入素材，请检查原图和归类是否已变更",
     "in_trash": "相同素材已在回收站，请先恢复",
     "recovery_pending": "请在排除文件占用后重新打开素材库",
     "missing_payload": "未找到暂存文件或原图", "staged_mismatch": "暂存文件校验失败",
@@ -49,6 +50,10 @@ def describe_import(
         labels = {"imported": "已导入", "duplicate": "重复", "in_progress": "待处理",
                   "failed": "失败", "recovered": "已恢复"}
         parts.extend(f"{title} {counts[key]}" for key, title in labels.items() if counts[key])
+    if counts["restored"]:
+        parts.append(f"从回收站恢复 {counts['restored']}")
+    if counts["skipped"]:
+        parts.append(f"已跳过 {counts['skipped']}")
     retry = {}
     lines = []
     for item in items:

@@ -1,7 +1,7 @@
 """Image metadata, asset identities and the import journal."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Literal, Protocol
@@ -18,7 +18,7 @@ class InvalidImageError(LibraryError):
 
 
 class TrashedAssetError(LibraryError):
-    """A matching original is reserved by the trash until restored or purged."""
+    """A non-interactive import needs a decision on a matching trash entry."""
 
 
 class AssetUnavailableError(LibraryError):
@@ -33,6 +33,7 @@ class ImageInfo:
     width: int
     height: int
     byte_size: int
+    copy_id: UUID | None = None
 
     def __post_init__(self) -> None:
         if not re.fullmatch("[0-9a-f]{64}", self.sha256):
@@ -41,13 +42,25 @@ class ImageInfo:
             raise InvalidImageError("不支持的图片格式。")
         if min(self.width, self.height, self.byte_size) <= 0:
             raise InvalidImageError("图片尺寸或文件大小无效。")
+        if self.copy_id is not None and not isinstance(self.copy_id, UUID):
+            raise InvalidImageError("无效的副本标识。")
         if not self.name or any(char in self.name for char in ("/", "\\", "\0")):
             raise InvalidImageError("图片名称不能含有路径。")
 
     @property
     def relative_path(self) -> PurePosixPath:
         extension = "jpg" if self.format == "JPEG" else self.format.lower()
-        return PurePosixPath("assets", self.sha256[:2], f"{self.sha256}.{extension}")
+        suffix = f"-{self.copy_id.hex}" if self.copy_id else ""
+        return PurePosixPath("assets", self.sha256[:2], f"{self.sha256}{suffix}.{extension}")
+
+    def stored(self, asset_id: UUID, relative_path: str) -> "ImageInfo":
+        """Accept only the canonical path or this specific asset's copy path."""
+        if self.relative_path.as_posix() == relative_path:
+            return self
+        copy = replace(self, copy_id=asset_id)
+        if copy.relative_path.as_posix() != relative_path:
+            raise LibraryError("原图路径与素材指纹不一致。")
+        return copy
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,5 +162,7 @@ class AssetRepository(Protocol):
     def get_asset(self, asset_id: UUID, *, trashed: bool = False) -> Asset | None: ...
 
     def get_assets(self, ids: tuple[UUID, ...]) -> tuple[Asset, ...]: ...
+
+    def rename(self, asset_id: UUID, name: str) -> None: ...
 
     def find_by_sha256(self, sha256: str) -> Asset | None: ...

@@ -85,6 +85,8 @@ def test_desktop_create_drop_select_preview_and_sort(
         QApplication.sendEvent(window, event)
         assert event.isAccepted()
     model = window.model
+    wait_for(lambda: window.import_dialog is not None)
+    window.import_dialog.confirm.click()
     wait_for(lambda: len(model._cache) == 2)
     assert model.total == 2 and window.footer.detail.isVisible()
     assert "已导入 2" in window.footer.message.text() and "重复 1" in window.footer.message.text()
@@ -128,11 +130,11 @@ def test_desktop_create_drop_select_preview_and_sort(
 
     window.header.sort.menu().actions()[2].trigger()
     wait_for(lambda: model.rowCount() == 2 and model.asset(0).image.name == "a.png")
-    width = grid.gridSize().width()
+    width = grid.visualRect(model.index(0)).width()
     window.footer.zoom.setValue(340)
     window.footer.zoom.setValue(136)
     window.footer.zoom.setValue(340)
-    wait_for(lambda: len(model._cache) == 2 and grid.gridSize().width() > width)
+    wait_for(lambda: len(model._cache) == 2 and grid.visualRect(model.index(0)).width() > width)
     assert model.size == "medium"
     assert max(model._cache[0].width(), model._cache[0].height()) == 512
     assert list((root / "thumbnails" / "medium").rglob("*.png"))
@@ -356,7 +358,7 @@ def test_folder_filter_survives_paging_sort_refresh_and_library_switch(
     sources = tmp_path / "files"
     sources.mkdir()
     for i in range(8):
-        Image.new("RGB", (30, i + 1)).save(sources / f"{i}.png")
+        Image.new("RGB", (30, 28 + i)).save(sources / f"{i}.png")
     ImportService(library).import_paths(sources)
     folders = FolderService(library)
     target = folders.create("光影")
@@ -372,6 +374,8 @@ def test_folder_filter_survives_paging_sort_refresh_and_library_switch(
     window.open_library(library.root)
     model = window.model
     wait_for(lambda: model.total == 8)
+    # Two pages of similarly sized images should fit in a single wide row.
+    window.footer.inspector.setChecked(False)
     tree = window.folders.tree
     tree.setCurrentItem(tree.items[target.id])
     window.header.sort.menu().actions()[2].trigger()
@@ -427,8 +431,11 @@ def test_trash_navigation_preview_restore_and_confirm(
     wait_for(lambda: model.total == 1 and not window._busy)
     assert not panel.purge.isVisible() and model.asset(0).id != original.id
     window.import_paths([tmp_path / original.image.name])
+    wait_for(lambda: window.import_dialog is not None)
+    assert "回收站" in window.import_dialog.reuse.text()
+    window.import_dialog.skip.click()
     wait_for(lambda: not window._busy and model.total == 1)
-    assert "回收站" in window._details
+    assert "已跳过 1" in window.footer.message.text()
     panel.trash.click()
     wait_for(lambda: model.trashed and len(model._cache) == 1)
     assert panel.trash.isChecked() and not panel.edit_info.isVisible()

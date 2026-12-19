@@ -3,7 +3,7 @@
 from functools import partial
 from uuid import UUID
 
-from PySide6.QtCore import QLibraryInfo, QSignalBlocker, QSize, Qt, QTranslator, Signal, Slot
+from PySide6.QtCore import QLibraryInfo, QSignalBlocker, QSize, Qt, QTimer, QTranslator, Signal, Slot
 from PySide6.QtGui import QColor, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication, QColorDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider, QWidget,
@@ -32,6 +32,7 @@ def _inspect(
 
 class ColorBar(QWidget):
     changed = Signal(bool)
+    inspected = Signal(str, object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -40,6 +41,11 @@ class ColorBar(QWidget):
         self.tasks = Tasks(self)
         self.tasks.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self._revision = 0
+        self._delay = QTimer(self)
+        self._delay.setSingleShot(True)
+        self._delay.timeout.connect(self._start)
+        self._library: Library | None = None
+        self.palette: tuple[ColorSwatch, ...] = ()
         self._service: PaletteService | None = None
         self._selected: UUID | None = None
         self._hex: str | None = None
@@ -58,7 +64,7 @@ class ColorBar(QWidget):
         self.clear.setFixedWidth(28)
         self.clear.setToolTip("仅清除颜色条件")
         self.clear.setAccessibleName("清除颜色")
-        self.clear.clicked.connect(lambda: self._apply(None))
+        self.clear.clicked.connect(lambda: self.apply_color(None))
         self.threshold = QLabel()
         self.threshold.setFixedWidth(58)
         self.tolerance = QSlider(Qt.Orientation.Horizontal)
@@ -85,7 +91,7 @@ class ColorBar(QWidget):
             swatch.setFixedWidth(60)
             swatch.setIconSize(QSize(19, 19))
             swatch.setCursor(Qt.CursorShape.PointingHandCursor)
-            swatch.clicked.connect(lambda checked=False, item=swatch: self._apply(item.property("hex")))
+            swatch.clicked.connect(lambda checked=False, item=swatch: self.apply_color(item.property("hex")))
             self.swatches.append(swatch)
             layout.addWidget(swatch)
         layout.addStretch()
@@ -121,7 +127,7 @@ class ColorBar(QWidget):
             # An already running inspection can still publish a palette after the
             # new grid has queried SQLite. Re-evaluate after this serial queue drains.
             self._recheck = color if self.tasks.pool.activeThreadCount() else None
-            self._apply(color.hex if color else None)
+            self.apply_color(color.hex if color else None)
             value = color.tolerance if color else 15
             self.tolerance.setValue(round(value))
             # A saved query can have finer precision than the integer slider.
@@ -145,9 +151,9 @@ class ColorBar(QWidget):
             if localized:
                 QApplication.removeTranslator(translations)
         if color.isValid():
-            self._apply(color.name().upper())
+            self.apply_color(color.name().upper())
 
-    def _apply(self, value: str | None) -> None:
+    def apply_color(self, value: str | None) -> None:
         previous = self._hex
         self._hex = value
         self.pick.setText(value or "选择颜色")
@@ -166,39 +172,44 @@ class ColorBar(QWidget):
     def reset(self) -> None:
         self.restore_filter(None)
 
-    def activate(self, library: Library, selected: UUID | None) -> None:
-        self._service = PaletteService(library)
-        self._selected = selected
-        self.show()
+    def dismiss(self) -> None:
+        self.hide()
+        self.reset()
+        self.selection(None, None)
+
+    def selection(self, library: Library | None, selected: UUID | None) -> None:
+        """Both the inspector and the toolbar subscribe to one serialized inspection."""
+        if self._library == library and self._selected == selected:
+            return
+        self._library, self._selected = library, selected
+        self._service = PaletteService(library) if library else None
         self.refresh()
 
-    def dismiss(self) -> None:
-        self._revision += 1
-        self.tasks.pool.clear()
-        self._service = None
-        self._selected = None
-        self._coverage = ""
-        self._show_coverage()
-        self.reset()
-        self.hide()
-
-    def selection(self, selected: UUID | None) -> None:
-        if self._service and selected != self._selected:
-            self._selected = selected
-            self.refresh()
-
     def refresh(self) -> None:
-        if self._service is None:
-            return
         self._revision += 1
+        self._delay.stop()
         self.tasks.pool.clear()
+        if self._service is None:
+            self._coverage = ""
+            self._show_coverage()
+            self._display("")
+            return
         self.index.setEnabled(False)
         # Wait for any queued writes before starting a new color query.
         self.pick.setEnabled(False)
         self._display("正在读取色板…" if self._selected else "选择一张素材查看主色与占比")
-        self.tasks.start(self._revision, partial(_inspect, self._service, self._selected))
+        if self._selected:
+            self._delay.start(90)
+        else:
+            self._start()
+
+    def _start(self) -> None:
+        if self._service:
+            self.tasks.start(self._revision, partial(_inspect, self._service, self._selected))
 
     def _display(self, message: str, palette: tuple[ColorSwatch, ...] = ()) -> None:
+        self.palette = palette
+        self.inspected.emit(message, palette)
         self.hint.setText(message)
         self.hint.setToolTip(message)
         self.hint.setVisible(bool(message))
@@ -219,6 +230,8 @@ class ColorBar(QWidget):
         recheck, self._recheck = self._recheck, None
         if recheck and recheck == self.query():
             self.changed.emit(False)
+            if revision != self._revision:
+                return
         self.pick.setEnabled(True)
         if not isinstance(result, tuple):
             self._coverage = ""

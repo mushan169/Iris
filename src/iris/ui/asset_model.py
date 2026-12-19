@@ -18,6 +18,7 @@ class AssetModel(QAbstractListModel):
     page_loaded = Signal(int)
     failed = Signal(str)
     repaint_needed = Signal()
+    orientation_changed = Signal()
     MEMORY_LIMIT = 128 * 1024 * 1024
     MAX_REQUESTS = 24
 
@@ -37,6 +38,7 @@ class AssetModel(QAbstractListModel):
         self.total = 0
         self.paging_paused = False
         self._items: list[Asset] = []
+        self._rotated: set[int] = set()
         self._loading = False
         self._revision = 0
         self._image_revision = 0
@@ -62,6 +64,7 @@ class AssetModel(QAbstractListModel):
         self.query = query
         self.trashed = trashed
         self.ranked = ranking is not None
+        self._rotated.clear()
         self._items = [asset for asset, _ in ranking or ()]
         self._scores = tuple(score for _, score in ranking or ())
         self.total = len(self._items)
@@ -126,6 +129,10 @@ class AssetModel(QAbstractListModel):
     def asset(self, row: int) -> Asset:
         return self._items[row]
 
+    def display_size(self, row: int) -> tuple[int, int]:
+        image = self._items[row].image
+        return (image.height, image.width) if row in self._rotated else (image.width, image.height)
+
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> object:
         if not index.isValid() or not 0 <= index.row() < len(self._items):
             return None
@@ -136,7 +143,8 @@ class AssetModel(QAbstractListModel):
         if role == self.SCORE_ROLE:
             return self._scores[row] if self.ranked else None
         if role == Qt.ItemDataRole.ToolTipRole:
-            detail = self._errors.get(row, f"{info.format}   {info.width} × {info.height}")
+            width, height = self.display_size(row)
+            detail = self._errors.get(row, f"{info.format}   {width} × {height}")
             if self.ranked:
                 detail += f"\n相似度  {self._scores[row]:.4f}"
             return f"{info.name}\n{detail}"
@@ -185,6 +193,12 @@ class AssetModel(QAbstractListModel):
         if isinstance(value, Raster):
             tile = pixmap(value)
             self._cache[row] = tile
+            # Stored dimensions precede EXIF correction. Remember quarter turns
+            # even after cache eviction or switching thumbnail resolutions.
+            image = self._items[row].image
+            if row not in self._rotated and (image.width - image.height) * (tile.width() - tile.height()) < 0:
+                self._rotated.add(row)
+                self.orientation_changed.emit()
             self._memory += tile.width() * tile.height() * 4
             while self._memory > self.MEMORY_LIMIT and self._cache:
                 _, old = self._cache.popitem(last=False)

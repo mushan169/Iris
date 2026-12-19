@@ -6,7 +6,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from uuid import UUID, uuid4
 
-from iris.domain.folders import Folder, MissingFolderError
+from iris.domain.assets import AssetUnavailableError
+from iris.domain.folders import Folder, FolderMembership, MissingFolderError
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
 
@@ -23,6 +24,27 @@ def _parent(db: sqlite3.Connection, parent_id: UUID | None) -> str | None:
         return None
     require_folder(db, parent_id)
     return str(parent_id)
+
+
+def unlink_origin(db: sqlite3.Connection, source_id: UUID, asset_id: UUID) -> None:
+    if not db.execute(
+        "DELETE FROM asset_folders WHERE folder_id = ? AND asset_id = ?",
+        (str(source_id), str(asset_id)),
+    ).rowcount:
+        raise LibraryError("素材已不在原文件夹中，已取消本次移动。")
+
+
+def link_asset(db: sqlite3.Connection, folder_id: UUID, asset_id: UUID) -> int:
+    added = db.execute(
+        "INSERT INTO asset_folders(folder_id, asset_id) VALUES (?, ?) "
+        "ON CONFLICT(asset_id, folder_id) DO NOTHING", (str(folder_id), str(asset_id)),
+    ).rowcount
+    db.execute("""
+        DELETE FROM import_targets WHERE operation_id IN (
+            SELECT id FROM file_operations WHERE asset_id = ? AND state = 'completed'
+        )
+    """, (str(asset_id),))
+    return added
 
 
 class SQLiteFolderRepository(LibraryRepository):
@@ -99,28 +121,89 @@ class SQLiteFolderRepository(LibraryRepository):
                 raise LibraryError("请先移走或删除子文件夹。")
             db.execute("DELETE FROM folders WHERE id = ?", key)
 
-    def change_assets(self, folder_id: UUID, asset_ids: tuple[UUID, ...], *, add: bool) -> int:
-        statement = (
-            "INSERT INTO asset_folders(folder_id, asset_id) VALUES (?, ?) "
-            "ON CONFLICT(asset_id, folder_id) DO NOTHING"
-            if add else "DELETE FROM asset_folders WHERE folder_id = ? AND asset_id = ?"
-        )
+    def memberships(self, asset_id: UUID) -> tuple[UUID, ...]:
+        with self._connect() as db:
+            return tuple(UUID(row[0]) for row in db.execute(
+                "SELECT folder_id FROM asset_folders WHERE asset_id = ?", (str(asset_id),)
+            ))
+
+    def membership_paths(self, asset_id: UUID) -> tuple[FolderMembership, ...]:
+        with self._connect() as db:
+            if not isinstance(asset_id, UUID) or not db.execute(
+                "SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL",
+                (str(asset_id),),
+            ).fetchone():
+                raise AssetUnavailableError("只能查看已导入且未删除素材的归类。")
+            # Only follow linked folders upwards. UNION visits shared ancestors once,
+            # and terminates even if another program introduced a cycle.
+            rows = db.execute("""
+                WITH RECURSIVE direct(id) AS (
+                    SELECT folder_id FROM asset_folders WHERE asset_id = ?
+                ), ancestors(id) AS (
+                    SELECT id FROM direct
+                    UNION
+                    SELECT f.parent_id FROM folders f JOIN ancestors a ON f.id = a.id
+                    WHERE f.parent_id IS NOT NULL
+                )
+                SELECT a.id, f.parent_id, f.name, a.id IN (SELECT id FROM direct) AS linked
+                FROM ancestors a LEFT JOIN folders f ON f.id = a.id
+            """, (str(asset_id),))
+            folders = {row["id"]: row for row in rows}
+            links = []
+            for key, row in folders.items():
+                if not row["linked"]:
+                    continue
+                names = []
+                seen = set()
+                current = key
+                while current is not None:
+                    node = folders[current]
+                    if current in seen or node["name"] is None:
+                        raise LibraryError("文件夹层级存在循环或缺少上级。")
+                    seen.add(current)
+                    names.append(node["name"])
+                    current = node["parent_id"]
+                links.append(FolderMembership(UUID(key), " / ".join(reversed(names))))
+            return tuple(sorted(links, key=lambda link: (link.path.casefold(), link.id)))
+
+    def change_assets(
+        self, folder_id: UUID, asset_ids: tuple[UUID, ...], *, action: str,
+        source_id: UUID | None = None,
+    ) -> int:
         changed = 0
         with self._connect(write=True) as db:
             require_folder(db, folder_id)
+            if source_id is not None:
+                require_folder(db, source_id)
+                if source_id == folder_id:
+                    return 0
             for asset_id in asset_ids:
                 if not db.execute(
                     "SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL",
                     (str(asset_id),),
                 ).fetchone():
                     raise LibraryError("素材不存在或尚未完成导入，本次归类操作已取消。")
-                changed += db.execute(statement, (str(folder_id), str(asset_id))).rowcount
-                if add:
-                    # An explicit assignment also resolves a previously lost import target.
-                    db.execute("""
-                        DELETE FROM import_targets WHERE EXISTS (
-                            SELECT 1 FROM file_operations o WHERE o.id = import_targets.operation_id
-                                AND o.asset_id = ? AND o.state = 'completed'
-                        )
-                    """, (str(asset_id),))
+                if action == "remove":
+                    changed += db.execute(
+                        "DELETE FROM asset_folders WHERE folder_id = ? AND asset_id = ?",
+                        (str(folder_id), str(asset_id)),
+                    ).rowcount
+                    continue
+                if action == "move":
+                    origin = source_id
+                    if origin is None:
+                        # An all-assets view has no source folder. Don't guess when
+                        # someone has explicitly filed this image in several places.
+                        links = db.execute(
+                            "SELECT folder_id FROM asset_folders WHERE asset_id = ?", (str(asset_id),),
+                        ).fetchall()
+                        if any(row[0] == str(folder_id) for row in links):
+                            continue
+                        if len(links) > 1:
+                            raise LibraryError("存在多重归类，请从具体文件夹移动，或按 Ctrl 拖动追加。")
+                        origin = UUID(links[0][0]) if links else None
+                    if origin:
+                        unlink_origin(db, origin, asset_id)
+                added = link_asset(db, folder_id, asset_id)
+                changed += 1 if action == "move" else added
         return changed

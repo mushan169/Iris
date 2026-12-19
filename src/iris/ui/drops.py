@@ -17,6 +17,20 @@ if TYPE_CHECKING:
     from iris.ui.main_window import MainWindow
 
 
+def local_paths(event: QDropEvent) -> list[Path]:
+    paths = []
+    for url in event.mimeData().urls():
+        # A file:////host/share URL can have an empty host but a UNC path.
+        local = url.toLocalFile()
+        if not url.isLocalFile() or url.host() or local.startswith(("//", "\\\\")):
+            return []
+        path = Path(local)
+        if not path.is_absolute():
+            return []
+        paths.append(path)
+    return paths
+
+
 @dataclass(frozen=True, slots=True)
 class _Target:
     folder: Folder | None
@@ -31,6 +45,7 @@ class DropController(QObject):
         self._tree = window.folders.tree
         self._library: Library | None = None
         self._internal = False
+        self._append = False
         self._position = QPoint()
         self._hovered: UUID | None = None
         self._expand = QTimer(self, singleShot=True, interval=600)
@@ -80,35 +95,23 @@ class DropController(QObject):
             )
         return event.source() is None and not mime.hasFormat(ASSET_MIME) and mime.hasUrls()
 
-    @staticmethod
-    def _paths(event: QDropEvent) -> list[Path]:
-        paths = []
-        for url in event.mimeData().urls():
-            # A file:////host/share URL can have an empty host but a UNC path.
-            local = url.toLocalFile()
-            if not url.isLocalFile() or url.host() or local.startswith(("//", "\\\\")):
-                return []
-            path = Path(local)
-            if not path.is_absolute():
-                return []
-            paths.append(path)
-        return paths
-
     def enter(self, event: QDragEnterEvent) -> None:
         self.clear()
         self._library = self.window.model.library
         self._internal = event.mimeData().hasFormat(ASSET_MIME)
-        if not self._valid(event) or (not self._internal and not self._paths(event)):
+        if not self._valid(event) or (not self._internal and not local_paths(event)):
             self.clear()
             event.ignore()
             return
         # Qt only sends subsequent moves if the top-level window accepts entry.
         # A drag from the grid starts outside any valid folder.
+        self._append = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         target = self._show(event.position().toPoint())
         event.setDropAction(Qt.DropAction.CopyAction if target else Qt.DropAction.IgnoreAction)
         event.accept()
 
     def move(self, event: QDragMoveEvent) -> None:
+        self._append = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         if not self._valid(event):
             self.clear()
             event.ignore()
@@ -132,9 +135,12 @@ class DropController(QObject):
             drag = self.window.grid.active_drag
             if not drag or not target.folder:
                 return
-            self.window.add_dropped_assets(target.folder.id, drag.ids)
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.window.add_dropped_assets(target.folder.id, drag.ids)
+            else:
+                self.window.move_assets(target.folder.id, drag.ids)
         else:
-            paths = self._paths(event)
+            paths = local_paths(event)
             if not paths:
                 return
             self.window.import_paths(paths, folder_id=target.folder.id if target.folder else None)
@@ -181,7 +187,9 @@ class DropController(QObject):
         target = self._target(point)
         self._hover(target)
         if target:
-            action = "添加到" if self._internal else "导入到"
+            action = "导入到"
+            if self._internal:
+                action = "添加到" if self._append else "移动到"
             name = target.folder.name if target.folder else "全部素材"
             text = f"{action} {name}"
             self.outline.setGeometry(target.rect)

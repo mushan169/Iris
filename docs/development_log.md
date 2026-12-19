@@ -558,6 +558,14 @@ Windows 11、Python 3.12.16。起始提交 `beec5a9`，`git pull --ff-only` 确�
 
 M4-01 至 M4-03 本轮验收完成。下一任务为 M5-01 动态智能文件夹，本轮未开始该项。
 
+## 2026-12-18 · R20、R21 · 补充素材收集与查看需求
+
+根据实际使用反馈，在[需求说明](requirements.md)、[界面设计](ui_design.md)和[路线图](roadmap.md)补充直接拖入指定虚拟文件夹、库内多选归类及单击查看来源、配色、归属与基本信息的验收场景。两项均待开发。
+
+当前拖放导入结束后回到全部素材，导入日志尚未记录目标文件夹。来源沿用已有文本字段，本地图片可能缺少网页出处。后续实现 R20 时需验证导入和归类之间的中断恢复，R21 需补充按素材读取全部直接归属的接口。
+
+本轮仅更新规划文档，未修改程序或数据库，未运行应用测试。下一任务仍为 M5-01。
+
 ## 2026-12-18 · M5-01 至 M5-03 · 智能文件夹与绘画参考板
 
 基于 `ecb7468`，开发前用 `git fetch origin main` 核对远端，确认 `origin/main` 已包含在本地历史中。沿用 Python 3.12、PySide6、SQLite 和现有缩略图，无新增依赖。只操作临时库与合成图。
@@ -647,3 +655,144 @@ M4-01 至 M4-03 本轮验收完成。下一任务为 M5-01 动态智能文件夹
 **后续**
 
 系统级拖放环节使用 Qt 事件模拟，未由用户在资源管理器中手动拖放。当前尚无常驻素材详情右栏，归类反馈以左栏计数、底栏与详情窗口为准。后续功能另行排期。M6 仍待全新 Windows、无独显设备、用户及许可验收，未重新打包或发布。
+
+## 2026-12-18 · R20 反馈修订与 R16 参考板紧凑布局
+
+**变更**
+
+- 库内多选默认移动，按 Ctrl 追加归类。普通文件夹内的 Delete 仅移出当前归类，移至全库回收站另行确认。左栏和[图片右键菜单](benchmarks/r20-menu.png)共享原有服务，补充按名称筛选菜单、重命名、打开、复制、路径、创建副本等操作。已有多重归类不自动清理。
+- [同图提示](benchmarks/r20-duplicate.png)显示新旧名称、尺寸、大小、原有归类和目标，支持移动、保留归类、从回收站恢复、独立副本、跳过和取消。常规和回收站、可移动和不可移动的选项分别记忆，仅在本批次生效。工作线程在等待期间释放库锁。确认后复核，恢复与目标归类同一事务提交。
+- [数据库 11](database_design.md)保留旧图路径。显式副本用新 UUID 和独立原图，沿用暂存、校验、日志、备份及永久删除流程。未指定重复项回调的脚本沿用自动复用、遇回收站返回 `in_trash` 的规则。
+- [参考板](benchmarks/r20-board.png)默认收起工具区，左上角固定菜单，右键可操作选中图块。Tab 切换工具区，F11 切换全屏，Ctrl+T 切换置顶。交互参考 [PureRef 官网](https://www.pureref.com/index.php)，仅核对本机 2.1.4 的版本信息，未读取其画板或复用资源。截图使用项目自有合成场景。
+
+**验证**
+
+| 范围 | 结果 |
+| --- | --- |
+| Conda `iris`，Python 3.12.16，PySide6 6.12.1，Qt offscreen，`python -X utf8 -m pytest -q -rs --tb=short -W error` | 485 通过，1 跳过，81.43 秒。已安装 PySide6，另以 `PYTHONPATH=src`、`python -S -X utf8 -m iris` 核对缺少 Qt 的提示及退出码 1 |
+| `QT_SCALE_FACTOR=1.5`，按[专项命令](../tests/integration/README.md#r20-拖放归类与图片操作)运行 14 个文件 | 190 项通过，39.38 秒。覆盖多选拖放、默认移动与 Ctrl 追加、右键选区与筛选、Delete、重复项与取消、恢复、独立副本的备份与永久删除、迁移和参考板 |
+| 第 10 版实际代码升级 | 以 `git archive 75f1830 src/iris` 的临时源码生成 6 张合成图，含多重归类、元数据、回收站、色板、规则和参考板。直接升级和旧备份恢复后均核对全部 18 表 40 行、6 份原图摘要及库内迁移前备份，完整性与外键检查通过。旧备份各文件摘要未变，第 10 版程序拒绝第 11 版库 |
+| Windows 原生 Qt 隐藏窗口，150% 缩放 | 在 840 × 520 主窗口测得菜单 308 × 472、同图弹窗 808 × 484，确认按钮完整。894 × 542 参考板的画布与窗口客户区同尺寸。另在离屏环境模拟外部打开，核对路径、剪贴板及回收站确认和取消 |
+| `python -X utf8 -m compileall -q src tests scripts`、`git diff --check` | 通过，命令行版本仍为 `1.0.0rc2.dev0` |
+
+**排查记录**
+
+- `test_m1_benchmark_smoke` 首次失败，重复对照额外生成了一档磁盘缩略图。改为读取限边内存预览，压测驱动操作真实弹窗并勾选本批次复用，后续通过。
+- 初次执行 `test_context_menu_moves_copies_filters_and_respects_folder_delete` 和 `test_canvas_first_layout_keyboard_and_context_menu` 时，离屏弹出菜单后立即模拟快捷键，焦点尚未回到画布和网格。改为等到焦点切换完成再发送事件，两项单测和全量回归通过。
+- 初次截图发现菜单随画布平移，改为固定在视图控件上。额外离屏探针直接链式调用确认按钮时，临时 Qt 包装对象提前释放。保留消息框引用后重测通过。
+
+**后续**
+
+原生外部程序启动、资源管理器跨窗口真机拖放及置顶跨应用表现仍待人工试用。未操作真实素材库，未重新打包或发布。原 RC1 候选包保留。升级试用前先用旧程序创建完整备份，再从开发版恢复到独立位置。
+
+## 2026-12-18 · R01 自动打开上次素材库与 R16 参考板直接编辑
+
+**变更**
+
+- 桌面入口通过 `desktop_session.py` 在 `%LOCALAPPDATA%\Iris\session.ini` 保存成功打开的路径和库 ID。启动时使用工作线程，先比对清单 ID，再进行数据库检查、迁移与中断恢复。路径离线可在原位置恢复后重启重试，手动开库成功才会替换记录。测试窗口不使用真实设置。
+- `main_window.py`、`boards.py` 和 `board_drops.py` 实现非模态参考板和网格拖入。可反复拖入同一素材，不改归类。网格右键可追加到已打开的板。外部文件复用 `ImportService` 的导入、重复项对照、恢复、进度与取消流程，禁用目录递归。只为已导入、复用或恢复的图片创建图块。
+- `board_canvas.py`、`board_handles.py` 提供[角点缩放、边中点拉伸及圆柄旋转](benchmarks/r16-transform.png)，支持 Shift 吸附 15°、水平和垂直翻转、重置。主窗口回收和恢复素材可更新画布，切库前处理未保存的修改。示例图来自项目自有合成场景。
+- `BoardItem`、SQLite 参考板仓储与[第 12 版迁移](database_design.md)保存图块独立的有符号横纵倍数。旧布局两轴默认 1.0。按引用保存，无需改动任何原图。更新了[操作说明](folder_drops.md)、需求、架构、界面说明与路线图。
+
+**验证**
+
+| 范围 | 结果 |
+| --- | --- |
+| Python 3.12.16，PySide6 6.12.1，Qt offscreen，`python -X utf8 -m pytest -q -rs --tb=short -W error` | 508 项通过，1 项跳过，80.18 秒。因已安装 PySide6 跳过缺依赖分支，另设 `PYTHONPATH=src` 运行 `python -S -X utf8 -m iris`，核对了安装提示与退出码 1 |
+| `QT_SCALE_FACTOR=1.5`，[桌面专项命令](../tests/integration/README.md#r01-自动开库与-r16-参考板) | 67 项通过，35.61 秒。覆盖启动、拖放、参考板、近似重复候选、文件夹及桌面交互 |
+| 临时库迁移与恢复 | 第 1 至 11 版升级、失败回滚、第 9 至 11 版已有图块、旧备份校验与恢复、图块独立变形及回收站占位均有测试 |
+| Windows 原生 Qt 隐藏窗口，设备像素比 1.5 和 2.25 | 在 1080 × 710 及 853 × 710 画布上发送网格与本地文件拖放事件，验证中心坐标与落点相同、Shift 旋转至 60°、额外导入后保存与关闭 |
+| `python -X utf8 scripts/iris_windows_entry.py --smoke-test`、`python -X utf8 -m compileall -q src tests scripts`、`git diff --check` | 通过。源码版本为 `1.0.0rc2.dev0` |
+
+**范围与后续**
+
+本次使用临时库和合成图片，未操作用户素材库，未重新构建或发布 RC1。拖放检查使用合成 Qt 事件，Windows 资源管理器实际跨窗口拖动和跨显示器操作仍需复验。旧库升级前请先用原程序创建并校验完整备份，推荐恢复到独立目录试用。
+
+## 2026-12-19 · R21 右侧素材详情
+
+在已有 R01、R16、R20 本地改动上增量开发。工作区起点为 `75f1830`，已有未提交的代码、测试和文档，未拉取、重置、暂存或提交这些改动。源码版本保持 `1.0.0rc2.dev0`，数据库保持第 12 版，未新增依赖。
+
+**交付**
+
+- [右栏](../src/iris/ui/details.py)和主窗口、网格、色板、信息编辑器联动。单选展示预览、主色与占比、文件名、作者、来源、备注、标签、归属、评分及基本信息。导入时间按本地时区显示。未记录源文件日期时省略该项。支持折叠、滚动、复制、按色筛选、跳转文件夹和批量编辑。见[操作说明](../README.md#在右栏查看素材详情)。
+- [详情服务](../src/iris/services/details.py)仅查询该素材的标签和全部直接归属，保留原有 ID 查询接口。共享网格缩略图和顶部色板任务，校验库、素材 ID 和请求版本，清空选区、切库或进入回收站时丢弃旧结果。修改元数据后如需重新筛选或按评分排序，仅在刷新后首个加载页中仍有原素材时恢复单选。
+- [本地出处读取](../src/iris/services/provenance.py)仅在库内来源为空时运行。候选限支持的 PNG 文本和 PNG、JPEG、WebP 的明确 XMP 来源字段。图片损坏或缺少来源时保留已存字段。「采用」进入编辑，确认保存时复核来源仍为空。若其他操作已填入来源，整笔编辑回滚，保留草稿。
+
+**验证**
+
+使用 Conda `iris` 环境，Python 3.12.16、PySide6 6.12.1、Pillow 13.0.0。素材均为临时生成的测试图。截图使用项目自有[合成插画](../experiments/model_benchmark/scenes.py)，未读取个人素材库，未下载模型或访问图片中的网址。
+
+| 范围 | 实测结果 |
+| --- | --- |
+| Qt offscreen，`python -X utf8 -m pytest -q -rs --tb=short -W error` | 开发前 508 项通过、1 项跳过。最终 547 项通过、1 项跳过，91.14 秒。新增的 39 项均通过 |
+| `QT_SCALE_FACTOR=1.5`，[专项命令](../tests/integration/README.md#r21-右侧素材详情) | 101 项通过，35.94 秒。覆盖反序返回、切库、重选同一 ID、出处优先级及保存冲突、归类刷新、透明图、损坏原图和窄窗 |
+| Windows 原生 Qt 隐藏窗口，设备像素比 1.5 | 核对 [1260 × 864 详情](benchmarks/r21-details.png)和 [840 × 520 出处展开](benchmarks/r21-source.png)。窄窗收起、展开后网格视口宽分别为 580、278 逻辑像素，选中图仍可见，详情横向滚动范围为 0，能滚动至导入时间 |
+| 入口与静态检查 | 已安装 PySide6，跳过缺依赖用例。另设 `PYTHONPATH=src` 运行 `python -S -X utf8 -m iris`，出现安装提示并按预期返回 1。`python -X utf8 scripts/iris_windows_entry.py --smoke-test`、`python -X utf8 -m compileall -q src tests scripts`、`git diff --check` 均通过 |
+
+**排查记录**
+
+首次运行 `test_desktop.py -k folder_filter_survives_paging` 时，默认展开右栏使原四列布局变成三列。该用例现先收起右栏，保留原四列断言。`test_details_desktop.py -k compact` 曾复现离屏字体下色值超宽和基本信息重叠，改为按实际宽度选择一列或两列并给字段标题预留宽度。原生窗口用连续 144 个字母的网址发现截断，已修复断行并检查复制全文。`-k adoption_conflict` 初测因未应答放弃草稿对话框而中止，测试现显式模拟放弃，原有未保存确认仍生效。
+
+后续可在真实使用中复验跨显示器缩放及不同绘图软件写出的来源字段。未重新打包或发布。M6 的干净 Windows、无独显设备、用户验收和许可确认继续单独跟踪。
+
+## 2026-12-19 · R04、R21 主窗口看图与 R16 参考板窗口
+
+**变更**
+
+- [主窗口](../src/iris/ui/main_window.py)在网格与[原图](../src/iris/ui/preview.py)间切换。双击、空格、Enter 和[右键菜单](benchmarks/r04-menu.png)共用同一入口。切图联动单选与右栏，返回时保留筛选并定位最后查看的素材。窄窗为右栏临时收起文件夹。放大超出视野时可拖动右下角[小地图](../src/iris/ui/preview_map.py)。
+- [参考板](../src/iris/ui/boards.py)使用无边框窗口。鼠标进入顶边 10 个逻辑像素显示[浮动栏](../src/iris/ui/board_chrome.py)，离开后约 180 毫秒收起。支持 20% 到 100% 不透明度、置顶、拖动标题、窗口按钮和边缘缩放。空板引导及右键菜单可浏览本地图片，复用已有查重、取消和容量检查。拖到引导层的图片也按画布坐标放置。
+- [画布](../src/iris/ui/board_canvas.py)在窗口尺寸变化时保持左上角和倍率。初次载入、主动按 F 可适应整板，迟到的缩略图不能撤销用户的视野调整。缩小后暂时看不见的图片仍保留在原位置。沿用第 12 版数据库，无新增依赖。
+- 同步 README、[使用说明](folder_drops.md)、需求、UI 设计、架构、路线图和测试说明。截图取自项目自有合成插画和临时素材库。
+
+**验证**
+
+Conda `iris` 环境使用 Python 3.12.16、PySide6 6.12.1、Pillow 13.0.0。全部测试与截图使用临时数据。
+
+| 范围 | 结果 |
+| --- | --- |
+| Qt offscreen，`QT_SCALE_FACTOR=1`，`python -X utf8 -m pytest -q -rs --tb=short -W error` | 562 项通过，1 项跳过，98.68 秒。已安装 PySide6，缺少依赖场景单独验证 |
+| `QT_SCALE_FACTOR=1.5`，[看图与参考板专项命令](../tests/integration/README.md#主窗口看图与参考板窗口) | 98 项通过，40.44 秒。包含主窗口、详情、归类、参考板、导航、相似图对比和搜索交互 |
+| Windows 原生 Qt 隐藏窗口，设备像素比 1.5 | 核对 [1320 × 850 主窗口](benchmarks/r04-inline.png)与 840 × 520 窄窗，验证[空板顶栏](benchmarks/r16-hover.png)悬停和收起。两张图同时在板时将窗口从 830 × 540 改为 420 × 280、1100 × 675，再还原。图块中心始终在 (221, 270) 和 (610, 270)，倍率保持 1.582375 |
+| 入口和静态检查 | `python -X utf8 scripts/iris_windows_entry.py --smoke-test`、`python -X utf8 -m compileall -q src tests scripts`、`git diff --check` 通过。设置 `PYTHONPATH=src` 后执行 `python -S -X utf8 -m iris`，显示安装提示并按预期返回 1 |
+
+**排查记录**
+
+初测运行 `test_desktop.py` 和 `test_folder_drop_desktop.py`，发现弹窗关闭后焦点尚未恢复时 Esc 无法返回，以及尚未开库时文件夹栏提前显示。已补充看图控件自身的按键处理和库状态判断。全量测试还在连续关闭参考板时卡住，按 `test_backup_desktop.py test_board_chrome.py test_board_desktop.py` 的顺序复现。测试等待函数退出后仍有定时器轮询已销毁的窗口。显式停止轮询和超时定时器后，原顺序 25 项通过，随后全量通过。
+
+后续在不同缩放比例的显示器间复验鼠标拖动和系统边框缩放。本轮交付源码开发版，未重新打包或发布 Windows 安装包。
+
+## 2026-12-19 · R16 主窗口最小化后参考板保持独立
+
+Windows 上用临时库复现。打开参考板再最小化主窗口，系统的 `IsWindowVisible` 对参考板返回 0，Qt 的 `isVisible()` 仍为真。置顶和普通模式都会发生。`GetWindow(GW_OWNER)` 显示参考板的所有者是 Iris 主窗口。
+
+[参考板](../src/iris/ui/boards.py)改为独立顶层窗口，自行应用通用样式和图标。[主窗口](../src/iris/ui/main_window.py)仍持有参考板实例，负责重新唤起、退出与切库确认、关闭后的清理。未改动数据库或保存格式。同步更新 README、[操作说明](folder_drops.md#参考板)、需求、架构、路线图与集成测试。
+
+- [桌面测试](../tests/integration/test_board_desktop.py)新增普通与置顶两种模式下的独立显示、主窗口最小化后编辑保存、单独最小化再唤回、取消退出和保存后退出。修复前 `-k "board_stays_independent or browser_close_respects"` 两项检测到主窗口仍是临时父窗口。退出测试清理还曾等待已关闭窗口的忙碌状态，现按关闭状态清理。修复后三项均通过。[窗口控件测试](../tests/integration/test_board_chrome.py)改为直接清理独立窗口。
+- 原生 Windows Qt 使用透明测试窗口核对系统句柄。普通与置顶两种状态均无所有者。主窗口最小化、隐藏、恢复后参考板系统可见性均为 1，且未最小化。单独关闭参考板后，已最小化的主窗口仍在运行，恢复后可重开参考板。
+- Qt offscreen，`QT_SCALE_FACTOR=1`，`python -X utf8 -m pytest -q -rs --tb=short -W error` 通过 565 项，跳过 1 项，108.35 秒。已安装 PySide6，缺依赖测试不适用。
+- Qt offscreen，`QT_SCALE_FACTOR=1.5`，`python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_board_chrome.py tests/integration/test_board_desktop.py tests/integration/test_board_resize.py tests/integration/test_board_transforms.py` 通过 31 项，12.54 秒。
+- `python -X utf8 scripts/iris_windows_entry.py --smoke-test`、`python -X utf8 -m compileall -q src tests scripts` 和 `git diff --check` 通过。未重新打包。后续实机复验 Windows 任务栏和多显示器切换。
+
+## 2026-12-19 · R04、R05 动态缩略图与侧栏交互
+
+- [缩略图网格](../src/iris/ui/grid.py)按图片宽高比排列，行内对齐，末行保留自然宽度。选中轮廓贴合图片，文件名与尺寸分行，窄图优先保留相似度分数。调整大小时保留当前可见选择或首行位置。[分行算法](../src/iris/ui/gallery_layout.py)使用模型已有的尺寸，[素材模型](../src/iris/ui/asset_model.py)在缩略图返回后识别 EXIF 横竖互换，排序、筛选和分页语义保持不变。
+- [普通文件夹](../src/iris/ui/folders.py)、[智能文件夹](../src/iris/ui/smart_folders.py)和导航按钮共用[状态样式](../src/iris/ui/style.py)。展开箭头、名称与计数整行高亮，横纵滚动条统一。缩略图缓存仍使用 256 和 512 像素两档，数据库保持第 12 版。无新依赖。
+- [桌面基准](../scripts/_m1_desktop.py)按每屏实际可见的连续条目遍历。原先用固定格宽计算步长会跳过不同行高的图片。[桌面用例](../tests/integration/test_desktop.py)按实际条目宽度验证缩放，跨页拼行用四张接近方形的图片。极宽、极高素材由[新布局用例](../tests/integration/test_gallery.py)另测。
+- 同步 README、操作说明、需求、架构、界面设计、路线图和集成测试说明。[Windows 原生窗口截图](benchmarks/r04-gallery.png)使用项目合成插画及临时素材库，未读取用户素材。
+
+**验证**
+
+| 检查 | 实测结果 |
+| --- | --- |
+| Qt offscreen，`QT_SCALE_FACTOR=1`，`python -X utf8 -m pytest -q -rs --tb=short -W error` | 576 项通过，1 项跳过，107.65 秒。当前环境已安装 PySide6，缺依赖用例不适用 |
+| `QT_SCALE_FACTOR=1.5`，[专项命令](../tests/integration/README.md#动态缩略图与侧栏) | 90 项通过，43.22 秒，覆盖网格、侧栏、详情、桌面基准、筛选、拖放与搜索 |
+| `QT_SCALE_FACTOR=2.25`，`python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_gallery.py tests/integration/test_sidebar_appearance.py` | 11 项通过，2.13 秒 |
+| `python -X utf8 -m scripts.benchmark_m1 --count 104` | 导入、重启和移动临时库三阶段均读取 2 页、104 张缩略图和 4 张原图。记录的 4 个重复项与 4 个损坏文件均为基准预设对照 |
+| Windows 原生 Qt 隐藏窗口 | 1440 × 890 及 840 × 520 的第一行分别为 5 张和 3 张。核对选中与悬停、分辨率、侧栏计数和滚动条 |
+| 入口与静态检查 | `python -X utf8 scripts/iris_windows_entry.py --smoke-test`、`python -X utf8 -m compileall -q src tests scripts` 和 `git diff --check` 通过 |
+
+**排查记录**
+
+初次用混排数据选中第 63 张再缩小缩略图，选中项顶部由视口内的 311 变为视口外的 −752。改用视口内素材作为重排锚点后，缩小和改变窗口宽度均保留在 311。侧栏测试初测六位数计数时，样式尚未生效，列宽估算不足。现按视口变化后的字体测量。高缩放下的边缘悬停用 Qt 事件核对整行像素。
+
+下一步在不同缩放比例的显示器之间复验滚动和窗口移动。本轮交付源码开发版，未重新打包或发布。
