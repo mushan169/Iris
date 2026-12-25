@@ -34,6 +34,24 @@ M5 的[规则服务](test_smart_folders.py)与[桌面测试](test_smart_desktop.
 
 M6 的[备份服务](test_backup.py)覆盖并发写入、强制退出、旧版升级、取消、校验和新目录保护。[桌面流程](test_backup_desktop.py)验证后台执行和手动切库。[压测脚本用例](test_m6_benchmark.py)只使用小型临时库。测试命令及验收结果见[M6 报告](../../docs/benchmarks/m6.md)。
 
+M6 修订包的[升级服务](test_desktop_upgrade.py)、[确认窗口](test_upgrade_dialog.py)和[自检入口](test_windows_smoke.py)覆盖旧库只读预检、取消、备份校验、版本复核和迁移完成后开库失败的提示。运行 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_upgrade_dialog.py tests/integration/test_startup_desktop.py tests/integration/test_backup_desktop.py tests/integration/test_desktop_upgrade.py tests/integration/test_windows_smoke.py tests/unit/test_package_windows.py`。
+
+M7-01 的[输入校验](../unit/test_color_pair.py)和[双色查询](test_color_pair_service.py)覆盖比例互换、容差重叠、不重复分配、闭区间、无色板、透明图、回收站、总数、分页和单色回归。与搜索及智能文件夹联测的命令见[验证记录](../../docs/benchmarks/m7-01.md)。
+
+M7-02 的[服务层](test_color_ranges.py)、[编辑器](test_color_ranges_dialog.py)、[桌面联调](test_multicolor_desktop.py)及 [AI 排名回归](test_ai_desktop.py)覆盖 2–5 色检索、分配冲突、条件校验、切库和分页。可从项目根目录运行 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_color_ranges.py tests/integration/test_color_ranges_dialog.py tests/integration/test_multicolor_desktop.py tests/integration/test_ai_desktop.py`。见[150% 缩放和独立枚举记录](../../docs/benchmarks/m7-02.md)。
+
+M7-03 的[局部提色](test_region_palette.py)和[主窗口框选](test_preview_region.py)可用 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_region_palette.py tests/integration/test_preview_region.py` 复测。覆盖原图转正后逐像素对照、透明度与完整性、拖框与调整、迟到结果及错误后重试。见[验收记录和截图](../../docs/benchmarks/m7-03.md)。
+
+M7-04 的[局部搜图服务](test_region_search.py)与[桌面交互](test_preview_region.py)可用 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_region_search.py tests/integration/test_preview_region.py` 复测。使用测试编码器或模拟会话，覆盖来源排除、整图筛选、取消、切换、缺少模型、空索引、失败重试和保留原排名。另见[真实模型对照和缩放专项](../../docs/benchmarks/m7-04.md)。
+
+M7-05 的[保存与恢复](test_board_regions.py)、[局部图块](test_board_region_canvas.py)和[桌面联调](test_board_region_desktop.py)可用 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_board_regions.py tests/integration/test_board_region_canvas.py tests/integration/test_board_region_desktop.py` 复测。覆盖原图转正、同图多框、缩略图隔离、变形重开、筛选外回看、移库、删除占位、解码期间关窗与切库。另见[升级、备份及缩放验收](../../docs/benchmarks/m7-05.md)。
+
+M7-06 的[明度算法](../unit/test_lightness.py)和[图像服务](test_lightness_service.py)可用 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/unit/test_lightness.py tests/integration/test_lightness_service.py` 复测。覆盖分界点、透明度、镜像与小尺寸、EXIF 转正、已保存的局部图块、原图损坏、回收站、取消和文件内容不变。另见[逐像素对照](../../docs/benchmarks/m7-06.md)。
+
+M7-07 的[大图](test_preview_lightness.py)和[参考板](test_board_lightness.py)可用 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_preview_lightness.py tests/integration/test_board_lightness.py` 复测。核对实际渲染、局部图块变形、模式与构图线、窗口透明度、缩放平移、窄窗、关闭等待与迟到结果。另见[截图与高 DPI 复测](../../docs/benchmarks/m7-07.md)。
+
+M7-08 在[桌面联调](test_board_region_desktop.py)中覆盖选中其他结果后放入原选区、空结果追加到已有板、清除查询及切库。复测命令为 `python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_board_region_desktop.py tests/integration/test_preview_region.py`。真实模型和无模型环境另见[联合验收](../../docs/benchmarks/m7-08.md)。
+
 ## R20 拖放归类与图片操作
 
 [重复选择](test_import_decisions.py)覆盖保留两者、回收站恢复、并发变更和副本恢复。[参考板](test_board_desktop.py)覆盖紧凑画布、右键、全屏和工具区切换。[服务测试](test_folder_imports.py)验证目录导入、重复图、目标 UUID、并发和中断恢复。[落点测试](test_drop_targets.py)覆盖拖动手势、标记校验、禁区、展开与滚动。[桌面测试](test_folder_drop_desktop.py)使用临时合成图，核对目标打开、交集筛选清空、选区保留和未归类重试。内部拖放测试替换操作系统拖动循环，保留真实的 Qt 事件处理与后台服务。
@@ -73,6 +91,34 @@ $env:QT_SCALE_FACTOR='1.5'
 python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_desktop.py tests/integration/test_folder_drop_desktop.py tests/integration/test_details_desktop.py tests/integration/test_board_desktop.py tests/integration/test_board_chrome.py tests/integration/test_board_resize.py tests/integration/test_board_transforms.py tests/integration/test_preview_map.py tests/integration/test_ai_desktop.py tests/integration/test_duplicate_desktop.py
 ```
 
+## 个人调色盘
+
+[管理窗操作](test_palette_manager_desktop.py)和[色块菜单](test_palette_grid_menu.py)用 Qt 鼠标和键盘事件复现组内有盘、空组、未分组、右键非当前对象、F2 改名与 Delete 确认。覆盖从左侧和右侧拖盘、Esc 取消、目标冲突、刷新和选中保护。用抓取的菜单和下拉框像素验证四角透明。新版移动及圆角专项可单独运行。
+
+```powershell
+$env:QT_QPA_PLATFORM = 'offscreen'
+foreach ($scale in '1.5', '2.25') {
+    $env:QT_SCALE_FACTOR = $scale
+    python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_palette_manager_desktop.py tests/integration/test_palette_grid_menu.py tests/integration/test_saved_palette_desktop.py tests/integration/test_multicolor_desktop.py tests/integration/test_palette_desktop.py
+}
+```
+
+[详情栏](test_details_desktop.py)与[主色收藏](test_saved_palette_desktop.py)覆盖等大的主色点击区域、悬停文字、右键复制、筛选、展开后多选和收起防误存。使用 Qt 鼠标事件验证来源文字、展开箭头和链环分别命中对应控件。拦截剪贴板与 `QDesktopServices.openUrl`，核对长网址、切图、候选未采纳、非网页来源、含凭据的地址和默认浏览器打开失败。
+
+[管理服务](test_palette_management.py)覆盖空组、同名组重建、冲突回滚、排序与移除撤销、来源删除、并发和恢复。[管理窗](test_palette_manager_desktop.py)从左栏入口验证目标与浏览分离、建盘草稿、窄窗长名称、拖动、来源、关闭等待、文件取消与覆盖。选色器和保存对话框在测试中返回指定值，复制由测试拦截。[ACO](test_aco.py)独立解析两个区段，校验 Unicode、色序、文件边界、目录限制、写入失败和覆盖确认期间的文件变化。实际导入与回导见[实机记录](../../docs/benchmarks/r22.md)。
+
+[服务测试](test_saved_palettes.py)检查跨图追加、精确去重、并发、回滚、撤销冲突、提色重建、备份与删除来源。[桌面测试](test_saved_palette_desktop.py)使用临时库、合成图和临时设置，覆盖多选、快速建盘、搜索目标、重启、窄窗、提取失败重试、关闭与切库时等待已提交的写入。迁移另见[旧库](test_library_migration.py)及[备份恢复](test_backup.py)测试。
+
+```powershell
+$env:QT_QPA_PLATFORM = 'offscreen'
+$env:QT_SCALE_FACTOR = '1'
+python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_saved_palettes.py tests/integration/test_palette_management.py tests/integration/test_aco.py tests/integration/test_library_migration.py tests/integration/test_library_service.py tests/integration/test_backup.py
+foreach ($scale in '1', '1.5', '2.25') {
+    $env:QT_SCALE_FACTOR = $scale
+    python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_palette_manager_desktop.py tests/integration/test_saved_palette_desktop.py tests/integration/test_details_desktop.py tests/integration/test_palette_desktop.py tests/integration/test_sidebar_appearance.py
+}
+```
+
 ## 动态缩略图与侧栏
 
 [网格测试](test_gallery.py)覆盖不同宽高比、极端长图、末行留白、EXIF 转正、视口内的缩略图请求、选择和调整窗口时的定位。[侧栏测试](test_sidebar_appearance.py)在真实 Qt 控件中核对两列高亮、滚动、计数与展开。桌面基准按实际可见范围逐屏遍历。
@@ -83,3 +129,7 @@ $env:QT_SCALE_FACTOR='1.5'
 python -X utf8 -m pytest -q -rs --tb=short -W error tests/integration/test_desktop.py tests/integration/test_details_desktop.py tests/integration/test_folder_drop_desktop.py tests/integration/test_drop_targets.py tests/integration/test_m1_benchmark.py tests/integration/test_gallery.py tests/integration/test_sidebar_appearance.py tests/integration/test_smart_desktop.py tests/integration/test_ai_desktop.py
 python -X utf8 -m scripts.benchmark_m1 --count 104
 ```
+
+## M9 资源导航与创作资源管理
+
+[画师服务](test_artists.py)与[桌面交互](test_artists_desktop.py)覆盖跨库隔离、手动关联、预览、回收站、确认和写入冲突。[绘画工具](test_resource_tools.py)覆盖主题入口、收藏、草稿、画布和退出等待。使用独立临时用户目录或内存配置，模拟浏览器，见[联合复测命令](../../docs/benchmarks/m9-05-06.md)。

@@ -15,7 +15,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 
 from iris.domain.library import Library, LibraryError
 from iris.services import (
-    AssetQuery, AssetService, EmbeddingProgress, FolderService, ImportService, LibraryService,
+    AssetQuery, AssetService, ColorFilter, ColorRange, EmbeddingProgress, FolderService,
+    ImportService, LibraryService,
     MetadataPatch, MetadataService, PaletteResult, PaletteService, SearchHit, TagSuggestion,
     TrashService,
 )
@@ -57,7 +58,7 @@ class FakeSession:
 
     def search(
         self, library: Library, settings: AISettings, source: str | UUID | Path, *,
-        query: AssetQuery, folder_id: UUID | None, top_k: int,
+        query: AssetQuery, folder_id: UUID | None, top_k: int, cancel: Event | None = None,
     ) -> tuple[SearchHit, ...]:
         self.workers.append(get_ident())
         self.queries.append((settings, source, query, folder_id))
@@ -160,6 +161,25 @@ def test_search_failure_during_palette_batch_restores_grid(
     assert window.stack.currentWidget() is window.grid and not window.model.ranked
 
 
+def test_ranked_parent_scope_follows_menu_switch(window: MainWindow, session: FakeSession) -> None:
+    parent, = window.folders.folders
+    service = FolderService(window.model.library)
+    child = service.create("近景", parent.id)
+    first = AssetService(window.model.library).list_assets(order="name").items[0]
+    service.add_assets(child.id, [first.id])
+    window.refresh()
+    wait_for(lambda: not window._busy and window.model.rowCount() == 3)
+    tree = window.folders.tree
+    tree.setCurrentItem(tree.items[parent.id])
+    wait_for(lambda: window.model.query.include_subfolders and window.model.rowCount() == 3)
+    start_search(window)
+    wait_for(lambda: window.model.ranked and window.model.rowCount() == 3)
+    assert session.queries[-1][2:] == (AssetQuery(include_subfolders=True), parent.id)
+    window.app_menu.include_subfolders.trigger()
+    wait_for(lambda: window.model.ranked and window.model.rowCount() == 2)
+    assert session.queries[-1][2:] == (AssetQuery(), parent.id)
+
+
 def test_ranked_grid_filters_preview_and_trash(window: MainWindow, session: FakeSession) -> None:
     model, ai = window.model, window.ai
     window.resize(840, 520)
@@ -192,6 +212,32 @@ def test_ranked_grid_filters_preview_and_trash(window: MainWindow, session: Fake
     assert get_ident() not in session.workers
 
 
+def test_ranked_multicolor_shows_the_matched_swatches_and_keeps_scores(
+    window: MainWindow, session: FakeSession, tmp_path: Path,
+) -> None:
+    model = window.model
+    source = tmp_path / "冷暖.png"
+    with Image.new("RGB", (100, 60), "#FF8800") as image:
+        image.paste("#173A62", (0, 0, 80, 60))
+        image.save(source)
+    key = ImportService(model.library).import_file(source).operation.asset.id
+    PaletteService(model.library).extract(key)
+    window.search.palette_button.click()
+    bar = window.search.colors
+    ranges = (ColorRange(ColorFilter("#FF8800", 0)), ColorRange(ColorFilter("#173A62", 0)))
+    bar.apply_ranges(ranges)
+    wait_for(lambda: model.rowCount() == 1)
+    start_search(window)
+    wait_for(lambda: model.ranked and model.rowCount() == 1)
+    assert session.queries[-1][2].color_ranges == ranges
+    assert model.asset(0).id == key and model.index(0).data(model.SCORE_ROLE) == .9
+    assert [c.weight for c in model.asset(0).matched_colors] == [.2, .8]
+    assert "20.00%" in model.index(0).data(Qt.ItemDataRole.ToolTipRole)
+    bar.clear.click()
+    wait_for(lambda: model.ranked and model.rowCount() == 4)
+    assert not session.queries[-1][2].active and not model.asset(0).matched_colors
+
+
 def test_hit_trashed_before_render_does_not_shift_scores(window: MainWindow, session: FakeSession) -> None:
     model = window.model
     first, _, _ = AssetService(model.library).list_assets(order="name").items
@@ -203,6 +249,19 @@ def test_hit_trashed_before_render_does_not_shift_scores(window: MainWindow, ses
     wait_for(lambda: model.ranked and model.rowCount() == 2)
     assert model.asset(0).image.name == "光影2.png"
     assert model.index(0).data(model.SCORE_ROLE) == pytest.approx(0.8)
+
+
+def test_qwen_can_be_selected_for_text_search(window: MainWindow, session: FakeSession) -> None:
+    window.search.ai.click()
+    ai = window.ai
+    assert ai.model.currentData() == "chinese"
+    ai.model.setCurrentIndex(ai.model.findData("qwen"))
+    assert "Qwen3-VL" in ai.model.currentText()
+    ai.text.setText("月夜里的帆船")
+    wait_for(ai.submit.isEnabled)
+    ai.submit.click()
+    wait_for(lambda: window.model.ranked and window.model.rowCount() == 3)
+    assert session.queries[-1][0].model == "qwen"
 
 
 def test_image_inputs_and_model_selection(
@@ -400,7 +459,7 @@ def test_switch_model_during_status_check_discards_old_coverage(
     session.release.set()
     wait_for(ai.tasks.idle)
     QApplication.processEvents()
-    assert ai.index.isEnabled() and not ai.submit.isEnabled()
+    assert ai.index.isEnabled() and ai.submit.isEnabled()
     assert "0 / 3" in ai.status.text()
 
 
@@ -451,9 +510,8 @@ def test_index_progress_and_retry(
     wait_for(ai.index.isEnabled)
     ai.text.setText("光影")
     window.grid.setCurrentIndex(window.model.index(0))
-    assert "请先更新索引" in ai.status.text()
-    assert not ai.submit.isEnabled() and not ai.similar.isEnabled() and not ai.file.isEnabled()
-    QTest.keyClick(ai.text, Qt.Key.Key_Return)
+    assert "自动补齐" in ai.status.text()
+    assert ai.submit.isEnabled() and not ai.similar.isEnabled() and not ai.file.isEnabled()
     assert not session.queries
     ai.index.click()
     wait_for(lambda: ai.cancel.isVisible() and ai.bar.value() == 1)
@@ -468,6 +526,52 @@ def test_index_progress_and_retry(
     assert all(worker != get_ident() for _, worker in attempts)
     assert not ai.retry.isEnabled()
     assert ai.submit.isEnabled() and ai.similar.isEnabled() and ai.file.isEnabled()
+
+
+@pytest.mark.parametrize("completed", [0, 2])
+def test_text_search_indexes_pending_once(
+    window: MainWindow, session: FakeSession, monkeypatch: pytest.MonkeyPatch, completed: int,
+) -> None:
+    session.progress = EmbeddingProgress(completed=completed, unindexed=3 - completed)
+    attempts = []
+
+    def index(self, library, settings, *, retry, cancel, on_progress):
+        attempts.append((retry, get_ident()))
+        session.progress = EmbeddingProgress(completed=3)
+        on_progress(session.progress)
+        return session.progress
+
+    monkeypatch.setattr(AISession, "index", index)
+    start_search(window)
+    wait_for(lambda: window.model.ranked and window.model.rowCount() == 3)
+    assert session.queries[0][1] == "暖色的傍晚"
+    window.ai.submit.click()
+    wait_for(lambda: len(session.queries) == 2)
+    assert attempts == [(False, session.workers[0])] and session.workers[0] != get_ident()
+
+
+def test_cancel_automatic_index_does_not_search(
+    window: MainWindow, session: FakeSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session.progress = EmbeddingProgress(unindexed=3)
+    session.release.clear()
+
+    def index(self: AISession, library: Library, settings: AISettings, *, retry: bool,
+              cancel: Event, on_progress: Callable[[EmbeddingProgress], None]) -> EmbeddingProgress:
+        session.progress = EmbeddingProgress(completed=1, unindexed=2)
+        on_progress(session.progress)
+        assert session.release.wait(10)
+        assert cancel.is_set()
+        return session.progress
+
+    monkeypatch.setattr(AISession, "index", index)
+    start_search(window)
+    wait_for(lambda: window.ai.bar.isVisible() and window.ai.bar.value() == 1)
+    window.ai.cancel.click()
+    session.release.set()
+    wait_for(lambda: window.ai.submit.isEnabled() and window.ai.tasks.idle())
+    assert not session.queries and "1 / 3" in window.ai.status.text()
+    assert not window.model.ranked
 
 
 @pytest.mark.parametrize("switch", [False, True])

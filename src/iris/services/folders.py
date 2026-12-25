@@ -13,7 +13,7 @@ class FolderService:
         self._repository = repository if repository is not None else SQLiteFolderRepository(library)
 
     def list_folders(self) -> tuple[Folder, ...]:
-        """Return parents before children, with counts excluding descendants."""
+        """Return parents before children, with direct and distinct subtree counts."""
         return self._repository.list_folders()
 
     def create(self, name: str, parent_id: UUID | None = None) -> Folder:

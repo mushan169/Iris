@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from iris.ai import clip
-from iris.ai.checkpoints import CHINESE_CLIP, CLIP, Checkpoint
+from iris.ai.checkpoints import CHINESE_CLIP, CLIP, QWEN_VL, Checkpoint
 from iris.domain.library import Library, LibraryError
 from iris.services import (
     AssetQuery, AssetService, Embedding, EmbeddingProgress, EmbeddingService, ImportService,
@@ -125,6 +125,26 @@ def test_status_metadata_matches_pinned_m3_02_spaces(
         (CLIP, "91432b0d6154bb1e50db4d11fecfe4b0c46f9c14959663becaa9356d5b8ff2a2"),
     ):
         assert clip.local_model_info(snapshot, tmp_path).id == expected
+
+
+def test_qwen_requires_local_snapshot_and_uses_its_own_index(
+    library: Library, tmp_path: Path, session: AISession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = AISettings(model="qwen")
+    assert settings.snapshot == QWEN_VL
+    with pytest.raises(LibraryError, match="models/Qwen"):
+        AISession(tmp_path / "missing").status(library, settings)
+    monkeypatch.setattr(ai, "qwen_model_info", lambda root: _model(QWEN_VL, root))
+    monkeypatch.setattr(ai, "LocalQwenEncoder", lambda root, device: FakeEncoder(QWEN_VL, root, device=device))
+    assert _index(session, library).completed == 3
+    assert session.status(library, settings).unindexed == 3
+    assert not FakeEncoder.instances[0].loaded
+    assert _index(session, library, settings).completed == 3
+    assert _search(session, library, "红色", settings)
+    assert session.active_device == "cuda"
+    assert session.status(library, CPU).completed == 3
+    assert not FakeEncoder.instances[-1].loaded
+    assert {m.checkpoint for m in EmbeddingService(library).list_models()} == {CHINESE_CLIP.repo, QWEN_VL.repo}
 
 
 def test_session_reuses_only_compatible_model_and_reopens(

@@ -7,20 +7,23 @@ from html import escape
 from uuid import UUID, uuid4
 
 from PySide6.QtCore import QPoint, QPointF, QSignalBlocker, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
     QPushButton, QVBoxLayout, QWidget,
 )
 
 from iris.domain.library import Library
-from iris.services import ImportReport
+from iris.services import ImageRegion, ImportReport
 from iris.services.boards import MAX_BOARD_ITEMS, Board, BoardService, BoardSummary
-from iris.ui.board_canvas import BoardCanvas
+from iris.services.resource_links import ResourceTopic
+from iris.ui.board_canvas import BoardCanvas, Piece
 from iris.ui.board_chrome import BoardBar, EmptyGuide
 from iris.ui.controls import button, restore_text
+from iris.ui.lightness import LightnessPanel
 from iris.ui.style import STYLE, icon
 from iris.ui.tasks import Tasks
+from iris.ui.theme import themed_style
 
 _STYLE = """
 QListWidget#boards { background: transparent; outline: none; border: none; }
@@ -44,8 +47,13 @@ def _panel(name: str) -> QWidget:
 
 class BoardDialog(QDialog):
     browse_requested = Signal()
+    region_requested = Signal(object)
+    resources_requested = Signal(object)
 
-    def __init__(self, library: Library, selected: tuple[UUID, ...]) -> None:
+    def __init__(
+        self, library: Library, selected: tuple[UUID, ...], *,
+        initial_region: tuple[UUID, ImageRegion] | None = None,
+    ) -> None:
         # Windows hides owned windows when their owner is minimized. MainWindow
         # holds the board and coordinates closing it without a native owner.
         flags = Qt.WindowType
@@ -53,11 +61,12 @@ class BoardDialog(QDialog):
                          | flags.WindowMaximizeButtonHint | flags.WindowMinimizeButtonHint)
         self.setWindowTitle("绘画参考板")
         self.setWindowIcon(icon("iris"))
-        self.setStyleSheet(STYLE + _STYLE)
+        themed_style(self, STYLE + _STYLE)
         self.setMinimumSize(320, 220)
         self.resize(1080, 710)
         self.service = BoardService(library)
         self.selected = selected
+        self._initial_region = initial_region
         self.board: Board | None = None
         self._summaries: tuple[BoardSummary, ...] = ()
         self.busy = False
@@ -69,6 +78,11 @@ class BoardDialog(QDialog):
         self.tasks = Tasks(self)
         self.tasks.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         self.canvas = BoardCanvas(library)
+        self._analysis_id: UUID | None = None
+        # A viewport child would scroll with the board when panning or fitting.
+        self.analysis = LightnessPanel(self.canvas)
+        self.analysis.changed.connect(self._analysis_changed)
+        self.canvas.region_requested.connect(self.region_requested)
         self.canvas.edited.connect(self._edited)
         self.canvas.updated.connect(self._counts)
         self.canvas.scene().selectionChanged.connect(self._selection)
@@ -118,7 +132,42 @@ class BoardDialog(QDialog):
         QShortcut(QKeySequence("Ctrl+T"), self, activated=self._pin)
         fit = QShortcut(QKeySequence("F"), self.canvas, activated=self.fit.click)
         fit.setContext(Qt.ShortcutContext.WidgetShortcut)
+        analyze = QShortcut(QKeySequence("L"), self.canvas, activated=self._toggle_analysis)
+        analyze.setContext(Qt.ShortcutContext.WidgetShortcut)
         self._start("list", self.service.list_boards)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape and not self.analysis.isHidden():
+            self.analysis.stop()
+        else:
+            super().keyPressEvent(event)
+
+    def _toggle_analysis(self, key: UUID | None = None) -> None:
+        if not self.canvas.isEnabled() or self._closing:
+            return
+        selection = self.canvas.scene().selectedItems()
+        if len(selection) != 1:
+            return
+        piece: Piece = selection[0]
+        # A menu may have stayed open across a change of selection or source status.
+        if not piece.has_image() or (key is not None and key != piece.item.id):
+            return
+        self.canvas.setFocus()
+        if self.analysis.isHidden() and piece.item.asset_id is not None:
+            self._analysis_id = piece.item.id
+            self.analysis.start(self.canvas.images, piece.item.asset_id, region=piece.item.region)
+        else:
+            self.analysis.stop()
+
+    def _analysis_changed(self) -> None:
+        if self._analysis_id is None:
+            return
+        if piece := self.canvas.pieces.get(self._analysis_id):
+            piece.lightness = self.analysis.image
+            piece.grid = self.analysis.grid
+            piece.update()
+        if self.analysis.isHidden():
+            self._analysis_id = None
 
     def _set_panels(self, show: bool) -> None:
         self.bar.hide()
@@ -168,7 +217,23 @@ class BoardDialog(QDialog):
         pin.setCheckable(True)
         pin.setChecked(bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
         menu.addSeparator()
-        if self.canvas.scene().selectedItems():
+        for topic in (ResourceTopic.POSES, ResourceTopic.LIGHT):
+            entry = menu.addAction(icon("compass"), topic.value, partial(self.resources_requested.emit, topic))
+            entry.setEnabled(not self.busy and not self._browser_busy)
+        menu.addSeparator()
+        selection = self.canvas.scene().selectedItems()
+        target = selection[0] if len(selection) == 1 else None
+        analyze = menu.addAction("明度分析\tL", partial(self._toggle_analysis, target.item.id if target else None))
+        analyze.setEnabled(bool(target and target.has_image()) and not self.busy)
+        analyze.setCheckable(True)
+        analyze.setChecked(not self.analysis.isHidden())
+        if target and target.item.region:
+            review = menu.addAction(
+                icon("image"), "回看原图选区", partial(self.canvas.request_region, target.item.id),
+            )
+            review.setEnabled(target.can_review())
+        menu.addSeparator()
+        if selection:
             for name, action in (
                 ("放大图片", self.larger.click), ("缩小图片", self.smaller.click),
                 ("左转 15°", self.left.click), ("右转 15°", self.right.click),
@@ -311,15 +376,21 @@ class BoardDialog(QDialog):
 
     def _selection(self) -> None:
         selection = self.canvas.scene().selectedItems()
+        if self._analysis_id and (len(selection) != 1 or selection[0].item.id != self._analysis_id):
+            self.analysis.stop()
         for control in (self.smaller, self.larger, self.left, self.right, self.front, self.back, self.remove):
             control.setEnabled(bool(selection) and not self.busy)
         self.scale.setText(f"{selection[0].scale():.0%}" if len(selection) == 1 else "图片")
         self.guide.setText(
-            "拖角等比缩放  ·  拖边拉伸  ·  拖圆柄旋转  ·  Shift 吸附 15°" if len(selection) == 1
+            "拖角等比缩放 · 拖边拉伸 · 拖圆柄旋转 · Shift 吸附 15° · L 明度分析" if len(selection) == 1
             else "滚轮缩放画布    ·    拖动空白平移    ·    Ctrl + 滚轮缩放所选"
         )
 
     def _counts(self) -> None:
+        if self._analysis_id:
+            current = self.canvas.pieces.get(self._analysis_id)
+            if not current or not current.has_image():
+                self.analysis.stop()
         pieces = self.canvas.pieces.values()
         loading = sum(piece.loading for piece in pieces)
         missing = sum(not piece.loading and piece.image.isNull() for piece in pieces)
@@ -402,7 +473,10 @@ class BoardDialog(QDialog):
             index += 1
             name = f"未命名参考板 {index}"
         self._display(Board(uuid4(), name, 0, ()))
-        if self.selected:
+        if self._initial_region is not None:
+            request, self._initial_region = self._initial_region, None
+            self.place_region(*request)
+        elif self.selected:
             self._add(initial=True)
 
     def _switch(self, item: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
@@ -435,6 +509,22 @@ class BoardDialog(QDialog):
         self.canvas.append_at(ids, center)
         self._edited()
         self.canvas.setFocus()
+
+    def place_region(self, asset_id: UUID, region: ImageRegion) -> bool:
+        if self.busy or self._browser_busy or self._closing or self.board is None or not self.isEnabled():
+            self._error("参考板暂时无法添加选区，请等当前操作完成后重试。")
+            return False
+        if len(self.canvas.pieces) >= MAX_BOARD_ITEMS:
+            self._error(f"每块参考板最多放置 {MAX_BOARD_ITEMS} 张图，请先移出部分图块。")
+            return False
+        if not isinstance(asset_id, UUID) or not isinstance(region, ImageRegion):
+            self._error("选区已失效，请重新框选。")
+            return False
+        self.error.hide()
+        self.canvas.append_region(asset_id, region)
+        self._edited()
+        self.canvas.setFocus()
+        return True
 
     @property
     def importing(self) -> bool:
@@ -499,6 +589,8 @@ class BoardDialog(QDialog):
             ))
 
     def _start(self, action: str, work: Callable[[], object]) -> None:
+        if action != "save":
+            self.analysis.stop()
         self.error.hide()
         self.busy = True
         self._controls()
@@ -532,7 +624,7 @@ class BoardDialog(QDialog):
             self._wait_to_close()
         elif action in ("list", "reload"):
             self._summaries = result
-            if not self._summaries or (action == "list" and self.selected):
+            if not self._summaries or (action == "list" and (self.selected or self._initial_region)):
                 self._draft()
             else:
                 ids = [entry.id for entry in self._summaries]
@@ -560,13 +652,14 @@ class BoardDialog(QDialog):
         if self._closing or (not self.busy and not self._discard()):
             return
         self._closing = True
+        self.analysis.stop()
         if not self.busy:
             self._wait_to_close()
 
     def _wait_to_close(self) -> None:
         self.setEnabled(False)
         self.canvas.stop()
-        if self.canvas.tasks.pool.activeThreadCount() or self.tasks.pool.activeThreadCount():
+        if any(queue.pool.activeThreadCount() for queue in (self.canvas.tasks, self.tasks, self.analysis.tasks)):
             QTimer.singleShot(20, self._wait_to_close)
         else:
             super().reject()

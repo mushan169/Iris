@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Iris · 收藏图片",
+  "version": "0.3.2",
+  "minimum_chrome_version": "116",
+  "description": "拖动网页图片，在浮窗选择 Iris 文件夹并保存来源。也可右键核对画师主页、图注或另存图片包。",
+  "icons": { "16": "iris16.png", "32": "iris32.png", "48": "iris48.png", "96": "iris96.png" },
+  "action": {
+    "default_title": "Iris · 查看连接与网页拖放设置"
+  },
+  "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "options_ui": { "page": "connect.html", "open_in_tab": true },
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["overlay.js"],
+    "run_at": "document_start",
+    "all_frames": false
+  }],
+  "background": { "service_worker": "worker.mjs", "type": "module" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; img-src 'self' blob:; connect-src https: http:; base-uri 'none'; form-action 'none'"
+  }
+}

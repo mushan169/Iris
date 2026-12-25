@@ -243,6 +243,97 @@ def test_desktop_cancel_keeps_first_file_and_skips_the_rest(
     assert not AssetService(library).pending_imports()
 
 
+def test_hamburger_menu_routes_commands_and_mirrors_controls(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    header, menu = window.header, window.app_menu
+    window.resize(840, 520)
+    wait_for(window.isActiveWindow)
+    assert header.layout().itemAt(0).widget() is header.menu_button
+    assert header.menu_button.menu() is menu and header.menu_button.isVisible()
+    QTest.mouseClick(header.menu_button, Qt.MouseButton.LeftButton)
+    wait_for(menu.isVisible)
+    assert not menu.file.isEnabled() and menu.preferences.isEnabled()
+    assert header.open in menu.library.actions() and not header.backup.isEnabled()
+    menu.close()
+    library = LibraryService().create(tmp_path / "绘画和场景参考库")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args, **kw: str(library.root))
+    header.open.trigger()
+    wait_for(lambda: window.model.library == library and window.empty.isVisible())
+    assert header.files.geometry().right() < header.width()
+    assert not header.library.geometry().intersects(header.menu_button.geometry())
+    QTest.mouseClick(header.menu_button, Qt.MouseButton.LeftButton)
+    wait_for(menu.isVisible)
+    assert menu.file.isEnabled() and header.backup.isEnabled()
+    assert not menu.edit.actions()[0].isEnabled()
+    menu.close()
+    menu.inspector.trigger()
+    assert menu.inspector.isChecked() and window.details.isVisible()
+    window.footer.inspector.click()
+    assert not menu.inspector.isChecked() and window.details.isHidden()
+    menu.palette.trigger()
+    assert window.search.colors.isVisible()
+    window.folders.trash.click()
+    wait_for(lambda: window.model.trashed)
+    menu.sync()
+    assert not menu.palette.isEnabled() and not menu.ai.isEnabled()
+    assert not menu.inspector.isEnabled()
+    QTest.keyClick(window, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
+    wait_for(menu.preferences.isVisible)
+    point = menu.preferences.actionGeometry(menu.include_subfolders).center()
+    QTest.mouseClick(menu.preferences, Qt.MouseButton.LeftButton, pos=point)
+    assert not window.preferences.include_subfolders and not menu.preferences.isVisible()
+
+
+def test_parent_browsing_switch_filters_and_preserves_child_links(window: MainWindow, tmp_path: Path) -> None:
+    library = LibraryService().create(tmp_path / "绘画")
+    service = FolderService(library)
+    parent = service.create("风景").id
+    child = service.create("海景", parent).id
+    leaf = service.create("海岸", child).id
+    other = service.create("人物").id
+    ids = []
+    for i, (name, target) in enumerate([("日出", parent), ("远帆", leaf), ("日落", child), ("人物", other)]):
+        path = tmp_path / f"{name}.png"
+        with Image.new("RGB", (30 + i, 20), "orange") as image:
+            image.save(path)
+        ids.append(ImportService(library).import_file(path, folder_id=target).operation.asset.id)
+    service.add_assets(leaf, [ids[0]])
+    window.open_library(library.root)
+    model, tree = window.model, window.folders.tree
+    wait_for(lambda: model.rowCount() == 4)
+    tree.items[parent].setExpanded(False)
+    tree.setCurrentItem(tree.items[parent])
+    wait_for(lambda: model.rowCount() == 3)
+    assert tree.items[parent].text(1) == "3" and tree.items[child].text(1) == "3"
+    assert "含子文件夹" in window.footer.count.text()
+    assert {model.asset(i).id for i in range(3)} == set(ids[:3])
+    window.search.text.setText("日")
+    wait_for(lambda: model.total == 2)
+    toggle = window.app_menu.include_subfolders
+    assert toggle.isChecked()
+    toggle.trigger()
+    wait_for(lambda: model.total == 1)
+    assert model.asset(0).id == ids[0] and model.query.text == "日"
+    assert tree.items[parent].text(1) == "1" and not tree.items[parent].isExpanded()
+    toggle.trigger()
+    wait_for(lambda: model.total == 2)
+    assert tree.items[parent].text(1) == "3" and model.folder_id == parent
+    window.move_assets(other, (ids[0], ids[2]))
+    wait_for(lambda: not window._busy)
+    assert "取消移动" in window.footer.message.text()
+    assert set(service.memberships(ids[0])) == {parent, leaf}
+    window.grid.selectAll()
+    QTest.keyClick(window.grid, Qt.Key.Key_Delete)
+    wait_for(lambda: not window._busy and model.rowCount() == 2)
+    assert service.memberships(ids[0]) == (leaf,) and service.memberships(ids[2]) == (child,)
+    assert AssetService(library).list_assets(trashed=True).total == 0
+    assert tree.items[parent].text(1) == "3"
+    toggle.trigger()
+    wait_for(window.empty.isVisible)
+    assert tree.items[parent].text(1) == "0"
+
+
 def test_folder_navigation_multi_select_move_and_delete(
     window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -319,7 +410,9 @@ def test_folder_navigation_multi_select_move_and_delete(
     assert model.folder_id == child.id and panel.tree.items[light.id].text(1) == "3"
     destination = light
     panel.tree.setCurrentItem(panel.tree.items[parent.id])
-    wait_for(lambda: window.stack.currentWidget() == window.empty)
+    wait_for(lambda: model.folder_id == parent.id and model.rowCount() == 2)
+    assert panel.tree.items[parent.id].text(1) == "2"
+    assert panel.tree.selected_folder().asset_count == 0
     QTimer.singleShot(0, choose)
     panel.menu.actions()[2].trigger()
     wait_for(lambda: not window._busy)

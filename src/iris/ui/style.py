@@ -1,11 +1,14 @@
 """Shared colours and original vector artwork for the desktop browser."""
 
+from functools import lru_cache
 from math import cos, pi, sin
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
+    QColor, QIcon, QIconEngine, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
 )
+
+from iris.ui.theme import ui_color
 
 NAV_HOVER = "#303139"
 NAV_SELECTED = "#3c3753"
@@ -39,6 +42,10 @@ QWidget#header { background: #202126; border-bottom: 1px solid #303138; }
 QWidget#search { background: #1e1f25; border-bottom: 1px solid #303138; }
 QWidget#colorBar { background: #23242b; border-top: 1px solid #303138; }
 QWidget#colorBar QPushButton { min-height: 30px; padding: 0 8px; }
+QWidget#colorBar QPushButton#multiColor {
+    background: #39314e; border-color: #66578a; color: #e1d8ff;
+}
+QWidget#colorBar QPushButton#multiColor:hover { background: #51436c; border-color: #b9a7ff; }
 QWidget#colorBar QPushButton#swatch { padding: 0 3px; font-size: 12px; }
 QWidget#colorBar QPushButton#swatch:hover { border-color: #b9a7ff; background: #424452; }
 QWidget#colorBar QLabel { color: #bfc0d0; font-size: 12px; }
@@ -66,17 +73,62 @@ QWidget#metadata { background: #1e1f25; border-left: 1px solid #303138; }
 QWidget#fields, QWidget#metadata QScrollArea { background: #1e1f25; border: none; }
 QWidget#inspector { background: #1e1f25; border-left: 1px solid #34353e; }
 QWidget#inspector QScrollArea, QWidget#detailFields { background: #1e1f25; border: none; }
-QLabel#detailTitle { font-weight: 600; font-size: 15px; }
+QLabel#detailTitle, QLabel#detailName { font-weight: 600; font-size: 15px; }
+QWidget#detailEditor QLineEdit, QWidget#detailEditor QPlainTextEdit {
+    background: #191a20; border: 1px solid #a793f5; border-radius: 6px; padding: 6px;
+    selection-background-color: #52447a; placeholder-text-color: #999ba9;
+}
+QWidget#detailEditor QPushButton#inlineSave { background: #b8a5ff; color: #211b34; padding: 0 9px; }
+QWidget#detailEditor QPushButton#inlineSave:hover { background: #cebeff; }
+QWidget#detailEditor QPushButton#star { padding: 0 1px; }
 QLabel#detailLabel { color: #a6a8b5; font-size: 12px; }
 QLabel#detailAccent { color: #c9baff; font-size: 12px; }
 QWidget#inspector QPushButton { min-height: 24px; padding: 0 5px; border-radius: 5px; }
 QWidget#inspector QPushButton#detailAction {
     color: #c9baff; background: transparent; border-color: transparent; font-size: 12px; padding: 0 3px;
 }
+QWidget#collector QPushButton#detailAction { min-height: 30px; }
+QWidget#colorDots, QWidget#sourceBox {
+    background: #18191e; border: 1px solid #34353e; border-radius: 7px;
+}
+QWidget#colorDots { border-radius: 19px; }
+QWidget#inspector QPushButton#dotAction, QWidget#inspector QPushButton#sourceTool {
+    background: transparent; border: 1px solid transparent; padding: 0; border-radius: 7px; min-height: 30px;
+}
+QWidget#inspector QPushButton#dotAction { border-radius: 16px; }
+QWidget#inspector QPushButton#sourceCopy {
+    background: transparent; border: 1px solid transparent; padding: 0; min-height: 30px;
+}
+QWidget#inspector QPushButton#sourceCopy:hover { background: rgba(185,167,255,18); }
+QWidget#inspector QPushButton#sourceCopy:focus { border-color: #a793f5; }
+QWidget#inspector QPushButton#dotAction:hover, QWidget#inspector QPushButton#dotAction:checked,
+QWidget#inspector QPushButton#sourceTool:hover { background: #393549; }
+QWidget#inspector QPushButton#dotAction:focus, QWidget#inspector QPushButton#sourceTool:focus {
+    border-color: #a793f5;
+}
 QWidget#inspector QPushButton#detailHex {
     background: transparent; border-color: transparent; text-align: left;
-    font-family: "Consolas"; font-size: 12px; padding: 0 2px; color: #d5d6e2;
+    font-family: "Consolas"; font-size: 14px; padding: 0 2px; color: #e4e4ec;
 }
+QWidget#chosenColor { background: #3c3753; border-radius: 5px; }
+QLabel#savedColor { color: #99ddc1; font-size: 12px; }
+QWidget#collector QPushButton#primary, QWidget#collector QPushButton#paletteNew {
+    min-height: 34px; padding: 0 11px;
+}
+QWidget#collector QPushButton#paletteTarget {
+    min-height: 32px; text-align: left; padding: 0 22px 0 8px;
+    background: #191a20; color: #e0dfee; font-size: 12px;
+}
+QWidget#collector QPushButton#paletteTarget:hover:enabled { background: #34323f; border-color: #a793f5; }
+QWidget#collector QLineEdit, QWidget#collector QComboBox {
+    background: #17181d; border: 1px solid #464752; border-radius: 5px; padding: 6px;
+    selection-background-color: #52447a; placeholder-text-color: #9596a5;
+}
+QWidget#collector QComboBox QLineEdit { padding: 0; border: none; }
+QWidget#collector QLineEdit:focus, QWidget#collector QComboBox:focus { border-color: #a793f5; }
+QListWidget#paletteList { background: #191a20; border-radius: 8px; padding: 3px; }
+QListWidget#paletteList::item { padding: 7px; border-radius: 6px; }
+QListWidget#paletteList::item:selected, QListWidget#paletteList::item:hover { background: #3c3753; }
 QWidget#inspector QPushButton#detailFolder {
     text-align: left; color: #e0d8ff; background: #2b2938; border-color: #373449; min-height: 28px;
 }
@@ -107,7 +159,6 @@ QPushButton#clearField:hover, QPushButton#star:hover { background: #393747; colo
 QPushButton#clearField:focus, QPushButton#star:focus { border-color: #a793f5; }
 QListWidget#tagList { background: transparent; }
 QLineEdit { background: #22232a; border: 1px solid #676378; padding: 7px; border-radius: 4px; }
-QLabel#brand { font-family: "Segoe UI"; font-size: 22px; font-weight: 700; }
 QLabel#title { font-size: 24px; font-weight: 600; }
 QLabel#muted { color: #a6a8b5; }
 QLabel#rule { background: #393a43; }
@@ -132,6 +183,10 @@ QMenu { background: #292a32; border: 1px solid #40424b; padding: 5px; }
 QMenu::item { padding: 8px 25px; border-radius: 4px; }
 QMenu::item:selected { background: #48425e; }
 QMenu::item:disabled { color: #81838e; }
+QMenu#appMenu { background: #24252c; border: 1px solid #44454f; padding: 6px; min-width: 196px; }
+QMenu#appMenu::item { padding: 7px 26px 7px 12px; border-radius: 5px; }
+QMenu#appMenu::item:selected { background: #48425e; }
+QMenu#appMenu::separator { margin: 4px 6px; height: 1px; background: #3d3e47; }
 QPlainTextEdit { background: #22232a; border: 1px solid #393a43; padding: 8px; }
 QListView, QGraphicsView { outline: none; border: none; }
 QAbstractScrollArea::corner { background: transparent; }
@@ -154,7 +209,7 @@ QSlider::handle:horizontal:hover { background: #ebe5ff; }
 QSlider::handle:horizontal:pressed { background: #beadff; }
 QProgressBar { background: #434550; border-radius: 3px; border: none; }
 QProgressBar::chunk { background: #b9a7ff; border-radius: 3px; }
-QToolTip { background: #303139; border: 1px solid #494a55; color: white; padding: 4px; }
+QToolTip { background: #303139; border: 1px solid #494a55; color: #ffffff; padding: 4px; }
 """
 
 
@@ -162,7 +217,29 @@ def _line(p: QPainter, *points: tuple[int, int]) -> None:
     p.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
 
 
+class _ThemeIcon(QIconEngine):
+    def __init__(self, name: str, color: str) -> None:
+        super().__init__()
+        self.name, self.color = name, color
+
+    def clone(self) -> "_ThemeIcon":
+        return _ThemeIcon(self.name, self.color)
+
+    def pixmap(self, size: QSize, mode: QIcon.Mode, state: QIcon.State) -> QPixmap:
+        return _render(self.name, ui_color(self.color).name()).pixmap(size, mode, state)
+
+    def paint(self, painter: QPainter, rect: QRect, mode: QIcon.Mode, state: QIcon.State) -> None:
+        _render(self.name, ui_color(self.color).name()).paint(painter, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
+
+
 def icon(name: str, color: str = "#dcdeea") -> QIcon:
+    if name in ("swatch", "iris", "palette"):
+        return _render(name, color)
+    return QIcon(_ThemeIcon(name, color))
+
+
+@lru_cache(maxsize=192)
+def _render(name: str, color: str) -> QIcon:
     canvas = QPixmap(96, 96)
     canvas.fill(Qt.GlobalColor.transparent)
     with QPainter(canvas) as p:
@@ -177,6 +254,12 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
                 p.setBrush(QColor.fromHsv(248 + i * 4, 118 - i * 9, 255))
                 p.drawEllipse(QRectF(-2.6, -11.4, 5.2, 8.2))
                 p.rotate(360 / 7)
+        elif name == "compass":
+            p.drawEllipse(QPointF(12, 12), 9.5, 9.5)
+            _line(p, (7, 17), (10, 10), (17, 7), (14, 14), (7, 17))
+        elif name == "external":
+            _line(p, (5, 19), (19, 5))
+            _line(p, (7, 5), (19, 5), (19, 17))
         elif name == "smart":
             _line(p, (2, 18), (2, 5), (9, 5), (11, 7), (20, 7), (20, 10))
             _line(p, (2, 18), (2, 10), (13, 10))
@@ -203,6 +286,34 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
             for x, y, shade in [(12, 7, "#ffc180"), (7, 16, "#65d9c9"), (17, 16, "#bb9aff")]:
                 p.setBrush(QColor(shade))
                 p.drawEllipse(QPointF(x, y), 4.8, 4.8)
+        elif name == "palette-add":
+            outline = QPainterPath(QPointF(11, 21))
+            outline.cubicTo(6, 21, 2, 17, 2, 12)
+            outline.cubicTo(2, 6, 6, 2, 12, 2)
+            outline.cubicTo(17, 2, 22, 6, 22, 10)
+            outline.cubicTo(22, 14, 16, 11, 13, 13)
+            outline.cubicTo(10, 15, 16, 21, 11, 21)
+            p.drawPath(outline)
+            _line(p, (16, 18), (22, 18))
+            _line(p, (19, 15), (19, 21))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(color))
+            for x, y in ((6, 12), (9, 7), (15, 7)):
+                p.drawEllipse(QPointF(x, y), 1.4, 1.4)
+        elif name == "link":
+            p.drawArc(QRectF(2, 6, 12, 12), 90 * 16, 180 * 16)
+            p.drawArc(QRectF(10, 6, 12, 12), -90 * 16, 180 * 16)
+            for y in (6, 18):
+                _line(p, (8, y), (10, y))
+                _line(p, (14, y), (16, y))
+            _line(p, (8, 12), (16, 12))
+        elif name == "export":
+            _line(p, (4, 15), (4, 20), (20, 20), (20, 15))
+            _line(p, (12, 3), (12, 15))
+            _line(p, (7, 10), (12, 15), (17, 10))
+        elif name == "copy":
+            p.drawRoundedRect(QRectF(8, 8, 12, 13), 2, 2)
+            _line(p, (5, 16), (3, 16), (3, 3), (15, 3), (15, 5))
         elif name == "swatch":
             p.setPen(QPen(QColor(255, 255, 255, 52), 1))
             p.setBrush(QColor(color))
@@ -277,6 +388,11 @@ def icon(name: str, color: str = "#dcdeea") -> QIcon:
             _line(p, (7, 13), (7, 17), (11, 17))
             _line(p, (13, 7), (17, 7), (17, 11))
             _line(p, (7, 17), (17, 7))
+        elif name in {"up", "down"}:
+            if name == "up":
+                p.translate(0, 24)
+                p.scale(1, -1)
+            _line(p, (5, 9), (12, 16), (19, 9))
         elif name in {"prev", "next"}:
             if name == "next":
                 p.translate(24, 0)

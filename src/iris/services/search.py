@@ -1,18 +1,28 @@
 """Read-only text and image retrieval. Call on a worker with a loaded encoder."""
 
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from uuid import UUID
 
 from PIL import Image
 
 from iris.ai import ImageEncoder, MultimodalEncoder
 from iris.ai.ranking import check_top_k, rank
-from iris.domain.assets import AssetQuery, InvalidImageError
+from iris.domain.assets import AssetQuery, ImageRegion, InvalidImageError
 from iris.domain.embeddings import Embedding, EmbeddingRepository, ModelInfo, SearchHit
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database.embeddings import SQLiteEmbeddingRepository
 from iris.infrastructure.storage.images import decode_verified, inspect_image
 from iris.services.images import ImageService
+
+
+@dataclass(frozen=True, slots=True)
+class RegionQuery:
+    """An in-memory reference to a selection in the upright original."""
+
+    asset_id: UUID
+    region: ImageRegion
 
 
 def _encode(encoder: ImageEncoder, value: str | Image.Image) -> Embedding:
@@ -76,6 +86,28 @@ class SearchService:
             reference_id=asset_id, exclude_id=asset_id if exclude_self else None,
         )
 
+    def by_region(
+        self, asset_id: UUID, region: ImageRegion, encoder: ImageEncoder, *,
+        top_k: int = 20, query: AssetQuery = AssetQuery(), folder_id: UUID | None = None,
+        cancel: Event | None = None,
+    ) -> tuple[SearchHit, ...]:
+        """Encode a temporary crop and search other assets' whole-image vectors."""
+        check_top_k(top_k)
+        if not isinstance(asset_id, UUID):
+            raise ValueError("请选择有效的参考素材。")
+        if cancel is not None and cancel.is_set():
+            return ()
+        with self._images.region(asset_id, region) as crop:
+            if crop.getbbox(alpha_only=True) is None:
+                raise InvalidImageError("选区内没有可见像素，请重新框选。")
+            if cancel is not None and cancel.is_set():
+                return ()
+            vector = _encode(encoder, crop)
+        return self._search(
+            vector, top_k, query, folder_id, reference_id=asset_id, exclude_id=asset_id,
+            cancel=cancel,
+        )
+
     def by_file(
         self, source: str | Path, encoder: ImageEncoder, *, exclude_self: bool = False,
         top_k: int = 20, query: AssetQuery = AssetQuery(), folder_id: UUID | None = None,
@@ -98,10 +130,15 @@ class SearchService:
     def _search(
         self, vector: Embedding, top_k: int, query: AssetQuery, folder_id: UUID | None, *,
         reference_id: UUID | None = None, exclude_id: UUID | None = None,
-        exclude_sha256: str | None = None,
+        exclude_sha256: str | None = None, cancel: Event | None = None,
     ) -> tuple[SearchHit, ...]:
+        if cancel is not None and cancel.is_set():
+            return ()
         candidates = self._repository.candidates(
             vector.model, query, folder_id, reference_id=reference_id,
             exclude_id=exclude_id, exclude_sha256=exclude_sha256,
         )
-        return rank(vector, candidates, top_k)
+        if cancel is not None and cancel.is_set():
+            return ()
+        hits = rank(vector, candidates, top_k)
+        return () if cancel is not None and cancel.is_set() else hits

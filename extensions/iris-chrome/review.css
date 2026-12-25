@@ -1,0 +1,72 @@
+:root {
+  color-scheme: dark;
+  --bg: #17181d;
+  --line: #383944;
+  --primary: #beaaff;
+  --dim: #a6a7b7;
+  font: 13px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  background: var(--bg);
+  color: #f5f4fc;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body, h1, p { margin: 0 }
+main { max-width: 650px; margin: auto; padding: 15px 20px 12px }
+header, footer, .info { display: flex; align-items: center; gap: 10px }
+header { margin-bottom: 14px }
+h1 { font-size: 17px; font-weight: 650; flex: 1; letter-spacing: .2px }
+button, input, textarea { font: inherit; color: inherit }
+button, #handle {
+  cursor: pointer; background: #2b2c34; border: 1px solid #434450;
+  border-radius: 8px; padding: 7px 13px; white-space: nowrap;
+}
+button:disabled { opacity: .45; cursor: default }
+button:hover:enabled { border-color: #868499; background: #393a46 }
+button.text { padding: 5px 0 5px 8px; color: var(--primary); background: none; border: none }
+button.text:hover:enabled { color: white; background: none }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px }
+#stage {
+  border-radius: 13px; overflow: hidden; position: relative;
+  display: grid; place-items: center; background: #101115;
+  height: clamp(134px, calc(100vh - 429px), 360px);
+  outline: 1px solid #ffffff12; outline-offset: -1px;
+}
+#stage[data-over] { outline: 2px dashed var(--primary); outline-offset: -3px }
+#stage[draggable="true"], #handle[draggable="true"] { cursor: grab; user-select: none }
+#preview { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; pointer-events: none }
+#dimensions { position: absolute; bottom: 9px; left: 10px; border-radius: 6px; padding: 3px 8px;
+  font: 12px/1.5 "Segoe UI", sans-serif; background: #101117d9; color: #eeedf7; pointer-events: none }
+#empty {
+  width: 100%; height: 100%; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 5px; text-align: center;
+  border: 1px dashed #5a536e; border-radius: inherit; padding: 8px; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 105%, #372d53, #212029 72%);
+}
+#empty svg { width: 33px; stroke: #c3afff; fill: none; stroke-width: 1.6; margin-bottom: 5px }
+#empty strong { font-size: 14px; font-weight: 500 }
+#empty span, .field span, .info, p { font-size: 12px; color: var(--dim) }
+.info { min-height: 34px; padding: 5px 0; line-height: 1.45 }
+#status { overflow-wrap: anywhere; flex: 1 }
+#status[data-kind="warn"] { color: #ffc098 }
+#status[data-kind="ok"] { color: #a6dfc8 }
+#grant { padding: 5px 10px; color: #d9caff }
+.field { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin: 4px 0 12px }
+.field span { max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+input, textarea { display: block; grid-column: 1 / -1; width: 100%; min-width: 0;
+  border: 1px solid var(--line); border-radius: 7px; background: #22232a; padding: 8px 11px; resize: none }
+input:focus, textarea:focus { outline: none; border-color: #bdaaff; background: #25262f }
+input::placeholder, textarea::placeholder { color: #90909f }
+footer { padding-top: 4px }
+#direct { width:100%; color:#191327; background:#c4b5fd; margin-bottom:6px; overflow:hidden; text-overflow:ellipsis }
+footer button, #handle { height: 42px }
+#handle { display: flex; align-items: center; justify-content: center; gap: 10px; flex: 1; user-select: none;
+  color: #211933; font-weight: 650; background: var(--primary); border-color: #c2adff }
+#handle svg { stroke: currentColor; width: 15px; stroke-width: 3.6; stroke-linecap: round }
+#handle[aria-disabled="true"] { opacity: .44; cursor: default }
+#handle[draggable="true"]:hover { background: #cfbfff }
+p { text-align: center; margin-top: 10px; font-size: 11.5px }
+@media (max-width: 350px) {
+  main { padding: 10px }
+  #handle, button { padding-inline: 8px }
+  #handle svg { display: none }
+}

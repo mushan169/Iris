@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from iris.services import AssetService, ImportService
 from iris.ui.folders import FolderPicker
 from iris.ui.style import icon
+from iris.ui.theme import themed_style
 
 if TYPE_CHECKING:
     from iris.ui.main_window import MainWindow
@@ -23,7 +24,7 @@ class AssetMenu(QMenu):
     def __init__(self, window: "MainWindow") -> None:
         super().__init__(window)
         self.browser = window
-        self.setStyleSheet("""
+        themed_style(self, """
             QMenu { background: #202127; padding: 6px; border: 1px solid #44454f; }
             QMenu::item { padding: 7px 20px 7px 8px; border-radius: 5px; }
             QMenu::item:selected { background: #3c384d; }
@@ -49,6 +50,7 @@ class AssetMenu(QMenu):
         self.add = self._command("添加到文件夹…", "plus", window.folders.add.click, "Ctrl+Shift+J")
         self.addSeparator()
         self.edit = self._command("编辑素材信息", "tag", window.edit_metadata, "Ctrl+E")
+        self.artists = self._command("关联画师与匹配作品…", "link", window._open_artists)
         self.rename = self._command("重命名", "edit", self._rename, "F2")
         self.copy = self._command("复制文件", "compare", partial(self._files, "copy"), "Ctrl+C")
         self.path = self._command("复制文件路径", "folder", partial(self._files, "path"), "Ctrl+Alt+C")

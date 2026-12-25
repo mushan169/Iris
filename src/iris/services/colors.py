@@ -6,13 +6,17 @@ from threading import Event
 from uuid import UUID
 
 from iris.analysis.colors import extract_palette
-from iris.domain.assets import Asset, AssetUnavailableError, InvalidImageError
-from iris.domain.colors import ColorSwatch, InvalidPaletteError, PaletteRepository
+from iris.domain.assets import Asset, AssetUnavailableError, ImageRegion, InvalidImageError
+from iris.domain.colors import (
+    ColorPairPage, ColorRange, ColorSwatch, InvalidPaletteError, PaletteRepository,
+    validate_color_ranges,
+)
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database.colors import SQLitePaletteRepository
 from iris.infrastructure.storage.images import decode_verified
 from iris.infrastructure.storage.library import check_asset_file
 from iris.services.assets import AssetService
+from iris.services.images import ImageService
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +40,18 @@ class PaletteService:
         """None means pending. A transparent original has an empty palette."""
         return self._repository.get(asset_id)
 
+    def search_pair(
+        self, first: ColorRange, second: ColorRange, *, offset: int = 0, limit: int = 100,
+    ) -> ColorPairPage:
+        """Find two distinct cached swatches in query order, newest assets first."""
+        validate_color_ranges((first, second))
+        if (
+            type(offset) is not int or not 0 <= offset <= 2**63 - 1
+            or type(limit) is not int or not 1 <= limit <= 500
+        ):
+            raise ValueError("无效的素材分页参数。")
+        return self._repository.search_pair(first, second, offset=offset, limit=limit)
+
     def ensure(self, asset_id: UUID) -> tuple[ColorSwatch, ...]:
         """Reuse a valid palette, or rebuild it from the verified original."""
         try:
@@ -50,6 +66,11 @@ class PaletteService:
         if asset is None:
             raise AssetUnavailableError("素材不可用。")
         return self._extract(asset)
+
+    def extract_region(self, asset_id: UUID, region: ImageRegion) -> tuple[ColorSwatch, ...]:
+        """Analyze only the selection. Never read or publish the whole-image palette."""
+        with ImageService(self._library).region(asset_id, region) as crop:
+            return extract_palette(crop)
 
     def _extract(self, asset: Asset) -> tuple[ColorSwatch, ...]:
         original = self._library.root / asset.image.relative_path

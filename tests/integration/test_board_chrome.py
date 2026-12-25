@@ -58,6 +58,8 @@ def reveal(board: BoardDialog) -> None:
 
 def test_bar_auto_hides_without_moving_canvas(board: BoardDialog) -> None:
     assert board.windowFlags() & Qt.WindowType.FramelessWindowHint
+    # Keep the slider under the simulated pointer even on the 225% offscreen display.
+    board.resize(480, 320)
     before = board.canvas.viewportTransform()
     assert not board.bar.isVisible()
     assert board.canvas.size() == board.size()
@@ -77,6 +79,62 @@ def test_bar_auto_hides_without_moving_canvas(board: BoardDialog) -> None:
     assert board.bar.rect().contains(board.bar.close_button.geometry())
     assert board.bar.opacity.width() >= 60
     assert board.empty_guide.geometry().top() > board.bar.height()
+
+
+def test_opacity_track_click_and_continuous_drag(board: BoardDialog) -> None:
+    board.resize(480, 320)
+    reveal(board)
+    bar, slider = board.bar, board.bar.opacity
+    before = board.canvas.viewportTransform()
+    track = slider.geometry()
+    assert bar.opacity_label.text() == "不透明度  100%"
+    assert slider.toolTip() == "软件不透明度  100%"
+    assert bar.opacity_label.geometry().right() < track.left() < track.right() < bar.pin.x()
+    QTest.mouseClick(slider, Qt.MouseButton.LeftButton, pos=slider.rect().center())
+    assert slider.value() == pytest.approx(60, abs=1)
+    assert bar.opacity_label.text() == f"不透明度  {slider.value()}%"
+    assert board.windowOpacity() == pytest.approx(slider.value() / 100, abs=0.01)
+
+    # Start near the track edge and leave the bar while holding the button.
+    QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=QPoint(1, 3))
+    assert slider.isSliderDown() and slider.value() == 20
+    assert board.windowOpacity() == pytest.approx(0.20, abs=0.01)
+    outside = QPoint(slider.width() - 1, 80)
+    QTest.mouseMove(slider, outside)
+    QTest.qWait(230)
+    assert bar.isVisible() and slider.geometry() == track
+    assert slider.value() == 100 and board.windowOpacity() == 1
+    QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, pos=outside)
+    wait_for(bar.isHidden)
+    assert board.canvas.viewportTransform() == before and not board._dirty
+
+
+def test_opacity_readout_survives_narrow_window_pin_and_fullscreen(board: BoardDialog) -> None:
+    board.resize(320, 220)
+    reveal(board)
+    bar = board.bar
+    assert bar.opacity_label.text() == "100%"
+    controls = (
+        bar.menu, bar.opacity_label, bar.opacity, bar.pin, bar.minimize, bar.maximize, bar.close_button,
+    )
+    assert all(widget.isVisible() and bar.rect().contains(widget.geometry()) for widget in controls)
+    assert all(a.geometry().right() < b.x() for a, b in zip(controls, controls[1:]))
+    QTest.mouseClick(bar.opacity, Qt.MouseButton.LeftButton, pos=bar.opacity.rect().center())
+    value = bar.opacity.value()
+    assert value == pytest.approx(60, abs=1)
+    assert bar.opacity_label.text() == f"{value}%" and f"{value}%" in bar.opacity.toolTip()
+    bar.pin.click()
+    assert board.windowOpacity() == pytest.approx(value / 100, abs=0.01)
+    board._fullscreen()
+    wait_for(board.isFullScreen)
+    reveal(board)
+    assert bar.opacity_label.text().endswith(f"{value}%")
+    assert board.windowOpacity() == pytest.approx(value / 100, abs=0.01)
+    board._fullscreen()
+    wait_for(lambda: not board.isFullScreen())
+    board.resize(650, 440)
+    assert bar.opacity_label.text() == f"不透明度  {value}%"
+    assert bar.opacity.value() == value and not board._dirty
 
 
 def test_title_actions_and_shortcuts_share_state(board: BoardDialog) -> None:

@@ -1,16 +1,19 @@
 """Short, per-call SQLite transactions for import reservations and publication."""
 
 import sqlite3
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from iris.domain.assets import (
-    Asset, AssetOrder, AssetPage, AssetQuery, ImageInfo, ImportOperation, ImportReservation,
+    Asset, AssetOrder, AssetPage, AssetQuery, ImageInfo, ImportCredit, ImportOperation, ImportReservation,
 )
+from iris.domain.colors import ColorRange, ColorSwatch
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
 from iris.infrastructure.database.folders import require_folder
-from iris.infrastructure.database.search import asset_filter, fold_text
+from iris.infrastructure.database.search import asset_filter, fold_text, matched_colors
 
 # Keep user notes out of grid, import journal and thumbnail reads.
 _COLUMNS = (
@@ -23,9 +26,21 @@ _OPERATIONS = f"""
     FROM file_operations AS o JOIN assets AS a ON a.id = o.asset_id
     LEFT JOIN import_targets AS t ON t.operation_id = o.id
 """
+_SOURCES = """
+    FROM assets AS a
+    WHERE a.imported_at IS NOT NULL AND a.deleted_at IS NULL AND a.source_url <> ''
+"""
 
 
-def _asset(row: sqlite3.Row) -> Asset:
+def _check_page(offset: int, limit: int) -> None:
+    if (
+        type(offset) is not int or type(limit) is not int
+        or not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= 500
+    ):
+        raise ValueError("无效的素材排序或分页参数。")
+
+
+def _asset(row: sqlite3.Row, colors: tuple[ColorSwatch, ...] = ()) -> Asset:
     image = ImageInfo(
         name=row["name"],
         sha256=row["sha256"],
@@ -41,7 +56,19 @@ def _asset(row: sqlite3.Row) -> Asset:
         created_at=datetime.fromisoformat(row["created_at"]),
         imported_at=datetime.fromisoformat(row["imported_at"]) if row["imported_at"] else None,
         deleted_at=datetime.fromisoformat(row["deleted_at"]) if row["deleted_at"] is not None else None,
+        matched_colors=colors,
     )
+
+
+def _page_items(
+    db: sqlite3.Connection, rows: sqlite3.Cursor, ranges: tuple[ColorRange, ...],
+) -> tuple[Asset, ...]:
+    if not ranges:
+        return tuple(map(_asset, rows))
+    page = rows.fetchall()
+    matches = matched_colors(db, tuple(row["id"] for row in page), ranges)
+    # AI rankings may contain entries whose palette has changed since ranking.
+    return tuple(_asset(row, matches[row["id"]]) for row in page if row["id"] in matches)
 
 
 def _operation(row: sqlite3.Row) -> ImportOperation:
@@ -81,28 +108,67 @@ class SQLiteAssetRepository(LibraryRepository):
             "size": "byte_size DESC",
             "rating": "rating DESC",
         }.get(order)
-        if (
-            sort is None or type(offset) is not int or type(limit) is not int
-            or not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= 500
-        ):
+        if sort is None:
             raise ValueError("无效的素材排序或分页参数。")
+        _check_page(offset, limit)
         predicate, params = asset_filter(query, folder_id, trashed=trashed)
         source = f"FROM assets AS a WHERE {predicate}"
         with self._connect() as db:
             if query.text.strip():
                 db.create_function("iris_fold", 1, fold_text, deterministic=True)
+            pending = 0
+            if query.color_ranges:
+                scope, values = asset_filter(
+                    replace(query, color_ranges=()), folder_id, trashed=trashed,
+                )
+                pending = db.execute(f"""
+                    SELECT count(*) FROM assets a WHERE {scope}
+                    AND NOT EXISTS (SELECT 1 FROM palettes p WHERE p.asset_id = a.id)
+                """, values).fetchone()[0]
             total = db.execute(f"SELECT count(*) {source}", params).fetchone()[0]
             rows = db.execute(
                 f"SELECT {_COLUMNS} {source} ORDER BY {sort}, id LIMIT ? OFFSET ?",
                 (*params, limit, offset),
             )
-            return AssetPage(tuple(_asset(row) for row in rows), total)
+            return AssetPage(_page_items(db, rows, query.color_ranges), total, pending)
 
-    def reserve(self, image: ImageInfo, folder_id: UUID | None = None) -> ImportReservation:
+    def source_counts(self, resolve: Callable[[str], str | None]) -> dict[str, int]:
+        """Group saved URLs across the entire visible library in one query."""
+        with self._connect() as db:
+            db.create_function("iris_site", 1, resolve, deterministic=True)
+            rows = db.execute(f"SELECT iris_site(a.source_url), count(*) {_SOURCES} GROUP BY 1")
+            return {site: count for site, count in rows if site is not None}
+
+    def source_page(
+        self, resolve: Callable[[str], str | None], site: str, offset: int, limit: int,
+    ) -> AssetPage:
+        _check_page(offset, limit)
+        with self._connect() as db:
+            db.create_function("iris_site", 1, resolve, deterministic=True)
+            source = f"{_SOURCES} AND iris_site(a.source_url) = ?"
+            # Use one snapshot for both the page and its total. Keep the count
+            # even for an empty page and load only this page's assets.
+            rows = db.execute(f"""
+                WITH matches AS (
+                    SELECT a.id, a.imported_at {source}
+                ), page AS (
+                    SELECT id FROM matches ORDER BY imported_at DESC, id LIMIT ? OFFSET ?
+                )
+                SELECT {_COLUMNS}, totals.total
+                FROM (SELECT count(*) AS total FROM matches) AS totals
+                LEFT JOIN page ON 1 LEFT JOIN assets AS a ON a.id = page.id
+                ORDER BY a.imported_at DESC, a.id
+            """, (site, limit, offset)).fetchall()
+            items = tuple(_asset(row) for row in rows if row["id"] is not None)
+            return AssetPage(items, rows[0]["total"])
+
+    def reserve(
+        self, image: ImageInfo, folder_id: UUID | None = None, *, credit: ImportCredit = ImportCredit(),
+    ) -> ImportReservation:
         with self._connect(write=True) as db:
             # BEGIN IMMEDIATE serializes the decision and both inserts across writers.
             row = db.execute(
-                f"SELECT {_COLUMNS} FROM assets AS a WHERE sha256 = ? "
+                f"SELECT {_COLUMNS}, a.source_url <> '' AS has_source FROM assets AS a WHERE sha256 = ? "
                 "ORDER BY imported_at IS NULL, deleted_at IS NOT NULL, "
                 "EXISTS (SELECT 1 FROM asset_folders WHERE asset_id = a.id AND folder_id = ?) DESC, "
                 "deleted_at DESC, imported_at, id LIMIT 1",
@@ -114,13 +180,13 @@ class SQLiteAssetRepository(LibraryRepository):
                 db.execute(
                     """
                     INSERT INTO assets (id, sha256, relative_path, name, format, width,
-                                        height, byte_size, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        height, byte_size, created_at, source_url, note)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(asset.id), image.sha256, image.relative_path.as_posix(),
                         image.name, image.format, image.width, image.height,
-                        image.byte_size, now.isoformat(),
+                        image.byte_size, now.isoformat(), credit.source_url, credit.note,
                     ),
                 )
             else:
@@ -138,6 +204,14 @@ class SQLiteAssetRepository(LibraryRepository):
                     return ImportReservation("in_progress", operation)
                 if asset.imported_at is not None:
                     raise LibraryError("已导入素材缺少完成记录。")
+                # A retry can replace the failed handoff's attribution and display name.
+                # Preserve the old storage identity, including a possible independent copy.
+                if credit.name or row["has_source"]:
+                    asset = replace(asset, image=replace(asset.image, name=image.name))
+                db.execute(
+                    "UPDATE assets SET source_url = ?, note = ?, name = ? WHERE id = ? AND imported_at IS NULL",
+                    (credit.source_url, credit.note, asset.image.name, str(asset.id)),
+                )
 
             if folder_id is not None:
                 require_folder(db, folder_id)
@@ -214,7 +288,9 @@ class SQLiteAssetRepository(LibraryRepository):
             ).fetchone()
             return _asset(row) if row is not None else None
 
-    def get_assets(self, ids: tuple[UUID, ...]) -> tuple[Asset, ...]:
+    def get_assets(
+        self, ids: tuple[UUID, ...], *, color_ranges: tuple[ColorRange, ...] = (),
+    ) -> tuple[Asset, ...]:
         if not ids:
             return ()
         placeholders = ",".join("?" for _ in ids)
@@ -224,7 +300,7 @@ class SQLiteAssetRepository(LibraryRepository):
                 "AND a.imported_at IS NOT NULL AND a.deleted_at IS NULL",
                 tuple(map(str, ids)),
             )
-            found = {item.id: item for item in map(_asset, rows)}
+            found = {item.id: item for item in _page_items(db, rows, color_ranges)}
         return tuple(found[key] for key in ids if key in found)
 
     def rename(self, asset_id: UUID, name: str) -> None:

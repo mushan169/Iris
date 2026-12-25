@@ -9,19 +9,29 @@ from uuid import UUID
 from iris.domain.assets import ImageInfo
 from iris.domain.backup import BackupTask
 from iris.domain.library import Library, LibraryError
-from iris.infrastructure.database.library import check_identity, inspect_database, transaction
+from iris.infrastructure.database.library import SCHEMA_VERSION, check_identity, inspect_database, transaction
 
 
-def snapshot(library: Library, target: Path, task: BackupTask) -> None:
+def snapshot(
+    library: Library, target: Path, task: BackupTask, *, expected_version: int = SCHEMA_VERSION,
+) -> None:
     def progress(status: int, remaining: int, total: int) -> None:
         if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise LibraryError("数据库正忙，请稍后重试。")
         task.progress("正在备份数据库", total - remaining, total)
 
     with transaction(library.root / "library.db", write=False) as db:
-        check_identity(db, library.id)
+        if check_identity(db, library.id, allow_upgrade=True) != expected_version:
+            raise LibraryError("数据库版本已变化，请重新打开素材库。")
         with closing(sqlite3.connect(target.as_uri() + "?mode=rw", uri=True)) as copy:
             db.backup(copy, pages=256, progress=progress)
+
+
+def pending_files(db: sqlite3.Connection, version: int) -> bool:
+    return bool(
+        (version >= 2 and db.execute("SELECT 1 FROM file_operations WHERE state = 'pending'").fetchone())
+        or (version >= 5 and db.execute("SELECT 1 FROM purge_operations").fetchone())
+    )
 
 
 def inventory(
@@ -34,9 +44,7 @@ def inventory(
         return version, originals
     # Close even a partially iterated cursor before rollback removes the file on Windows.
     with transaction(path, write=False) as db, closing(db.cursor()) as rows:
-        if db.execute("SELECT 1 FROM file_operations WHERE state = 'pending'").fetchone() or (
-            version >= 5 and db.execute("SELECT 1 FROM purge_operations").fetchone()
-        ):
+        if pending_files(db, version):
             raise LibraryError("有未完成的文件操作，请先重新打开原素材库并完成恢复。")
         deleted = "deleted_at" if version >= 5 else "NULL"
         rows.execute(f"""

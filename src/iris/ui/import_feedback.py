@@ -57,6 +57,12 @@ def describe_import(
     retry = {}
     lines = []
     for item in items:
+        if item.credit == "saved":
+            parts.append("已保存来源")
+        elif item.credit == "preserved":
+            parts.append("已保留原有来源")
+        elif item.credit == "failed":
+            parts.append("来源未保存，请在详情中补充")
         if item.assignment == "unassigned" and item.operation:
             asset = item.operation.asset
             retry[asset.id] = asset

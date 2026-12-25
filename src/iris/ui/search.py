@@ -3,15 +3,17 @@
 from html import escape
 
 from PySide6.QtCore import QPointF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPaintEvent, QPen, QResizeEvent, QShortcut
+from PySide6.QtGui import QKeySequence, QPainter, QPaintEvent, QPen, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from iris.domain.assets import SUPPORTED_FORMATS, AssetQuery
+from iris.ui.color_picker import ColorButton, QuickColorPicker
 from iris.ui.colors import ColorBar
-from iris.ui.controls import button, restore_text
+from iris.ui.controls import restore_text
 from iris.ui.style import icon
+from iris.ui.theme import ui_color
 
 
 class Choice(QComboBox):
@@ -37,11 +39,11 @@ class Choice(QComboBox):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             bg = "#38334d" if active else ("#303139" if self.underMouse() else "#24252c")
-            painter.setBrush(QColor(bg))
-            painter.setPen(QColor("#a793f5" if self.hasFocus() else "#3f4049"))
+            painter.setBrush(ui_color(bg))
+            painter.setPen(ui_color("#a793f5" if self.hasFocus() else "#3f4049"))
             painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 6, 6)
             fg = "#d3c7ff" if active else "#c8c9d1"
-            painter.setPen(QColor(fg if self.isEnabled() else "#858694"))
+            painter.setPen(ui_color(fg if self.isEnabled() else "#858694"))
             rect = self.rect().adjusted(10, 0, -23, 0)
             label = self.currentText()
             if not active and self.width() < self.full_width:
@@ -73,10 +75,14 @@ class SearchBar(QWidget):
         self.ai.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ai.setCheckable(True)
         self.ai.setToolTip("展开本地语义搜索、以图搜图与索引管理")
-        self.palette_button = button("色板", "palette", "colorSwitch")
-        self.palette_button.setCheckable(True)
-        self.palette_button.setToolTip("查看素材主色、提取全库色板和按颜色筛选")
+        self.palette_button = ColorButton()
         self.colors = ColorBar()
+        self.picker = QuickColorPicker(self.palette_button, self.colors.tolerance)
+        self.palette_button.clicked.connect(self._toggle_picker)
+        self.picker.selected.connect(self.colors.apply_color)
+        self.picker.clear.clicked.connect(lambda: self.colors.apply_color(None))
+        self.picker.more.clicked.connect(self._custom_color)
+        self.colors.changed.connect(self._sync_picker)
         self.colors.changed.connect(self.changed)
         layout.addWidget(self.colors)
         self.field = Choice("搜索范围", 103, [
@@ -123,6 +129,22 @@ class SearchBar(QWidget):
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.hide()
 
+    def _toggle_picker(self) -> None:
+        if self.picker.isVisible():
+            self.picker.hide()
+            if not self.colors.query() and not self.colors.ranges:
+                self.palette_button.setChecked(False)
+        else:
+            self.picker.reveal()
+
+    def _sync_picker(self) -> None:
+        color = self.colors.query()
+        self.picker.set_color(color.hex if color else None)
+
+    def _custom_color(self) -> None:
+        self.picker.hide()
+        self.colors.choose(self.picker.color)
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         compact = event.size().width() < 960
@@ -140,10 +162,11 @@ class SearchBar(QWidget):
             text=self.text.text().replace("\x00", "").strip(), field=self.field.currentData(),
             tag=self.tag.currentData(), rating=self.rating.currentData(),
             orientation=self.orientation.currentData(), format=self.format.currentData(),
-            color=self.colors.query(),
+            color=self.colors.query(), color_ranges=self.colors.ranges,
         )
 
     def apply_query(self, query: AssetQuery) -> None:
+        self.picker.hide()
         with QSignalBlocker(self):
             restore_text(self.text, query.text)
             for choice, value in zip(self.choices, (
@@ -152,7 +175,11 @@ class SearchBar(QWidget):
                 if choice is self.tag and value and choice.findData(value) < 0:
                     choice.addItem(value, value)
                 choice.setCurrentIndex(choice.findData(value) if value is not None else 0)
-            self.colors.restore_filter(query.color)
+            if query.color_ranges:
+                self.colors.apply_ranges(query.color_ranges)
+            else:
+                self.colors.restore_filter(query.color)
+            self._sync_picker()
 
     def set_tags(self, names: tuple[str, ...]) -> None:
         previous = self.tag.currentData()
@@ -167,13 +194,16 @@ class SearchBar(QWidget):
                 self.tag.setCurrentIndex(self.tag.findData(previous))
 
     def focus_search(self) -> None:
+        self.picker.hide()
         self.text.setFocus()
         self.text.selectAll()
 
     def reset(self, *, notify: bool = True) -> None:
+        self.picker.hide()
         with QSignalBlocker(self):
             self.text.clear()
             self.colors.reset()
+            self._sync_picker()
             for choice in self.choices:
                 choice.setCurrentIndex(0)
         if notify:

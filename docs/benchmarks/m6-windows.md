@@ -1,5 +1,37 @@
 # M6-02、M6-04 Windows 基础包验证
 
+## 2026-12-21 本地测试包 1.0.0rc2.dev0
+
+Windows 11 x64 26300，Python 3.12.16、Pillow 13.0.0、SQLite 3.54.1、PySide6 6.12.1、PyInstaller 6.22.3。第 13 版数据库。保留原 RC1。下表标识本次本地构建，两个 ZIP 均未上传。后续 M7 代码不在该包内。
+
+| 对象 | 文件及 SHA-256 |
+| --- | --- |
+| 便携包 | `dist/m6-verified/Iris-1.0.0rc2.dev0-windows-x64.zip`，35,445,011 字节，`4b0087de6ee52104a046276e83294533d04a73334725d24ba240579620d7d484` |
+| 构建输入快照 | `local_data/m6-verified/Iris-M6-1.0.0rc2.dev0-source.zip`，122 个文件，`dcc0a06ad9670d1a5b823261b9ad79163ced8a1fb8a0e8bb338d98605334f64a` |
+
+源码基于 `1718d31` 及本地改动，含 R22。快照包括 `src/iris` 下的 Python 文件、项目安装元数据、README、构建脚本与配置、当前离线手册、截图和组件清单。它用于内部复核，未确定登记范围或权利人。两个 ZIP 都通过 CRC 校验。
+
+同日首包保留在 `dist` 根目录，摘要为 `37bb5d7ca8081eac40ad7aa23ab42410c1b02e90bd8a8adf0277e2fd7b209775`。首次构建已核对快照和工作区。复查发现升级完成后加载失败时仍显示重试升级。以原始快照为基础，仅替换 `services/library.py`、`ui/main_window.py`、`ui/upgrade.py` 和离线手册后在新目录重建。**复验请使用上表中 `m6-verified` 下的修订包。**
+
+1. 新建不继承开发环境包的 venv，从本机 wheel 缓存离线安装 GUI、打包工具和暂存目录中的项目。非 editable 安装后执行 `pip check`、`python -I -m iris --version` 和 `python -I -W error -X utf8 scripts/iris_windows_entry.py --smoke-test` 通过。核对 torch、NumPy、transformers、onnxruntime、cupy、clip、open_clip、faiss、nvidia 均不可用。
+2. 对修订快照运行 `python -I -X utf8 local_data/m6-verified/source/scripts/package_windows.py --output-dir dist/m6-verified`。解压后 124 个文件共 83,600,489 字节，其中 18 个文件在 notices 目录。逐字节核对已安装的 Python 源码与修订快照、包内[离线手册](../guide-current.md)、八张图和[组件清单](../third_party.md)。包内没有素材库、模型权重或个人设置。
+3. 打包脚本以仅含系统目录的 PATH、软件渲染和隐藏 CUDA 的环境，从中文空格路径执行自检，退出码 0。再次独立解压并设 `QT_SCALE_FACTOR=1.5` 自检通过。自检使用临时库与 Qt offscreen，未读取上次使用的真实库。物理机有 NVIDIA RTX 5070 Ti Laptop GPU。
+
+### 复验该包
+
+在干净 Windows 和无独显设备上分别使用同一 ZIP。下列命令在含该 ZIP 的目录运行，核对摘要后解压到一个新的中文目录。自检不需要 Python。完成后另行打开程序按[用户验收表](m6.md#用户验收表待执行)操作。保留系统版本、显卡、缩放、执行人、结果和复现步骤，不记录个人素材路径。
+
+```powershell
+$zip = '.\Iris-1.0.0rc2.dev0-windows-x64.zip'
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '4b0087de6ee52104a046276e83294533d04a73334725d24ba240579620d7d484') { throw '文件摘要不符' }
+$target = Join-Path $PWD ('本地验证 ' + [guid]::NewGuid().ToString('N'))
+Expand-Archive -LiteralPath $zip -DestinationPath $target
+$process = Start-Process -FilePath (Join-Path $target 'Iris\Iris.exe') -ArgumentList '--smoke-test' -WindowStyle Hidden -Wait -PassThru
+$process.ExitCode
+```
+
+## 历史包 1.0.0rc1
+
 2026-12-18，在 Windows 11 x64 内部版本 26300 上，使用独立的 Python 3.12.16 虚拟环境和 SQLite 3.54.1 完成本机验证。未签名候选包仅保存在本机，未上传。
 
 | 核查项 | 结果 |

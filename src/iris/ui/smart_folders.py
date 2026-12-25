@@ -106,7 +106,7 @@ class SmartDialog(QDialog):
         heading = QLabel(self.windowTitle())
         heading.setObjectName("editTitle")
         layout.addWidget(heading)
-        hint = QLabel("打开时匹配所有条件。只保存筛选规则，AI 搜图和排序不计入条件。")
+        hint = QLabel("指定文件夹时只查直接归类。AI 搜图和排序不计入条件。")
         hint.setObjectName("muted")
         layout.addWidget(hint)
 

@@ -6,9 +6,10 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from iris.domain.assets import (
-    Asset, AssetOrder, AssetPage, AssetQuery, AssetRepository, ImageInfo, ImportOperation,
+    Asset, AssetOrder, AssetPage, AssetQuery, AssetRepository, ImageInfo, ImportCredit, ImportOperation,
     ImportReservation, TrashedAssetError,
 )
+from iris.domain.colors import ColorRange, validate_color_ranges
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database.assets import SQLiteAssetRepository
 from iris.infrastructure.storage.images import inspect_image
@@ -27,10 +28,11 @@ class AssetService:
 
     def prepare_import(
         self, source: str | Path, *, folder_id: UUID | None = None, include_trash: bool = False,
+        credit: ImportCredit = ImportCredit(),
     ) -> ImportReservation:
         """Reserve one import per digest, without copying or modifying the source."""
-        image = self.inspect(source)
-        result = self._repository.reserve(image, folder_id)
+        image = credit.named(self.inspect(source))
+        result = self._repository.reserve(image, folder_id, credit=credit)
         if result.status == "duplicate":
             if result.operation.asset.deleted_at and not include_trash:
                 raise TrashedAssetError("相同图片已在回收站，请先恢复。")
@@ -39,18 +41,21 @@ class AssetService:
 
     def confirm_duplicate(
         self, source: Path, expected: ImportOperation, folder_id: UUID | None, *, copy: bool,
+        credit: ImportCredit = ImportCredit(),
     ) -> ImportOperation:
         """Recheck both sides after a prompt, while holding the import lock again."""
-        image = self.inspect(source)
+        image = credit.named(self.inspect(source))
         if image.sha256 != expected.asset.image.sha256 or self.get_operation(expected.id) != expected:
             raise LibraryError("重复项已变化，请重新导入。")
         if copy:
-            return self.reserve_copy(image, folder_id)
+            return self.reserve_copy(image, folder_id, credit=credit)
         self._verify_original(expected)
         return expected
 
-    def reserve_copy(self, image: ImageInfo, folder_id: UUID | None) -> ImportOperation:
-        return self._repository.reserve(replace(image, copy_id=uuid4()), folder_id).operation
+    def reserve_copy(
+        self, image: ImageInfo, folder_id: UUID | None, *, credit: ImportCredit = ImportCredit(),
+    ) -> ImportOperation:
+        return self._repository.reserve(replace(image, copy_id=uuid4()), folder_id, credit=credit).operation
 
     def _verify_original(self, operation: ImportOperation) -> None:
         target = self._library.root / operation.target_path
@@ -89,10 +94,15 @@ class AssetService:
     def get_asset(self, asset_id: UUID, *, trashed: bool = False) -> Asset | None:
         return self._repository.get_asset(asset_id, trashed=trashed)
 
-    def get_assets(self, ids: tuple[UUID, ...]) -> tuple[Asset, ...]:
-        """Resolve a ranked page in one snapshot, omitting no-longer-visible assets."""
+    def get_assets(
+        self, ids: tuple[UUID, ...], *, color_ranges: tuple[ColorRange, ...] = (),
+    ) -> tuple[Asset, ...]:
+        """Resolve a ranked page, omitting hidden assets and stale color matches."""
         if len(ids) > 500 or any(not isinstance(key, UUID) for key in ids):
             raise ValueError("每页最多读取 500 个有效素材标识。")
+        validate_color_ranges(color_ranges)
+        if color_ranges:
+            return self._repository.get_assets(ids, color_ranges=color_ranges)
         return self._repository.get_assets(ids)
 
     def list_assets(

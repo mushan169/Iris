@@ -3,13 +3,15 @@
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from threading import Event, get_ident
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
 from PIL import Image, PngImagePlugin
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtCore import QEventLoop, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
@@ -37,6 +39,13 @@ def wait_for(ready: Callable[[], bool]) -> None:
     poll.stop()
     timeout.stop()
     assert ready()
+
+
+@pytest.fixture(autouse=True)
+def open_url(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    launch = Mock(return_value=True)
+    monkeypatch.setattr(QDesktopServices, "openUrl", launch)
+    return launch
 
 
 @pytest.fixture
@@ -95,8 +104,170 @@ def labels(widget: QWidget) -> str:
     return "\n".join(label.text() for label in widget.findChildren(QLabel) if label.isVisible())
 
 
-def test_single_click_preview_saved_source_and_folder_navigation(
+def select_with_source(window: MainWindow, value: str) -> None:
+    model = window.model
+    key = next(model.asset(i).id for i in range(model.rowCount()) if model.asset(i).image.name == "留白.png")
+    MetadataService(model.library).update([key], MetadataPatch(source_url=value))
+    select(window, "留白")
+    wait_for(window.details.copy_source.isVisible)
+
+
+def test_inline_fields_compact_note_and_edit(window: MainWindow) -> None:
+    panel, editor = window.details, window.details.inline
+    long_note = "画师主页  https://x.com/sspqdn\n图注  光影练习\n图片地址  https://example.invalid/" + "x" * 3200
+    key = select(window, "留白")
+    service = MetadataService(window.model.library)
+    service.update([key], MetadataPatch(note=long_note))
+    window._sync_details(refresh=True)
+    wait_for(lambda: panel.note.text() == long_note and panel.source.text() == "未记录")
+    assert panel.note.height() <= 36 and panel.scroll.horizontalScrollBar().maximum() == 0
+    assert details.note_preview(long_note) == "光影练习…"
+    assert details.note_preview("画师主页  https://x.com/a\n图片地址  http://test.invalid") == "画师主页 · 图片地址"
+    QTest.mouseDClick(panel.note, Qt.MouseButton.LeftButton)
+    assert editor.multi.isVisible() and editor.multi.toPlainText() == long_note
+    assert panel.scroll.horizontalScrollBar().maximum() == 0
+    editor.multi.setPlainText("草稿")
+    QTest.keyClick(editor.multi, Qt.Key.Key_Escape)
+    assert not editor.isVisible() and service.summary(key).note == long_note
+    QTest.mouseDClick(panel.note, Qt.MouseButton.LeftButton)
+    editor.multi.setPlainText("背景")
+    editor.multi.moveCursor(editor.multi.textCursor().MoveOperation.End)
+    QTest.keyClick(editor.multi, Qt.Key.Key_Return)
+    editor.multi.insertPlainText("场景")
+    assert editor.isVisible() and not window.metadata.isVisible()
+    QTest.keyClick(editor.multi, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    wait_for(lambda: not window._busy and panel.note.text() == "背景\n场景")
+    assert service.summary(key).note == panel.note.text() and panel.note.height() <= 36
+    QTest.mouseDClick(panel.author, Qt.MouseButton.LeftButton)
+    assert editor.line.isVisible() and editor.line.text() == ""
+    editor.line.setText("ててて")
+    QTest.mouseClick(editor.save, Qt.MouseButton.LeftButton)
+    wait_for(lambda: panel.author.text() == "ててて" and panel.source.text() == "未记录")
+    QTest.mouseDClick(panel.source, Qt.MouseButton.LeftButton)
+    assert editor.line.text() == ""
+    editor.line.setText("https://x.com/sspqdn/status/42")
+    QTest.keyClick(editor.line, Qt.Key.Key_Return)
+    wait_for(panel.copy_source.isVisible)
+    assert service.summary(key).source_url == "https://x.com/sspqdn/status/42"
+    assert service.summary(key).author == "ててて"
+
+
+def test_inline_source_preserves_clipboard_and_tags_rating(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    panel, editor = window.details, window.details.inline
+    key = select(window, "手稿")
+    service = MetadataService(window.model.library)
+    wait_for(panel.copy_source.isVisible)
+    copied = []
+    monkeypatch.setattr(QApplication.clipboard(), "setText", copied.append)
+    QTest.mouseClick(panel.copy_source, Qt.MouseButton.LeftButton)
+    QTest.mouseDClick(panel.copy_source, Qt.MouseButton.LeftButton)
+    assert editor.line.isVisible() and editor.line.text() == MANUAL
+    assert not panel.copy_source.pending.isActive() and not copied
+    editor.line.clear()
+    QTest.keyClick(editor.line, Qt.Key.Key_Return)
+    wait_for(lambda: panel.open_source.isVisible() and panel.source_action.isVisible())
+    if panel.expand_source.isVisible():
+        panel.expand_source.click()
+    assert panel.source.text() == EMBEDDED
+    assert not service.summary(key).source_url
+    QTest.mouseDClick(panel.tags, Qt.MouseButton.LeftButton)
+    editor.line.setText("配色, Water，water")
+    QTest.keyClick(editor.line, Qt.Key.Key_Return)
+    wait_for(lambda: not window._busy and "Water" in panel.tags.text())
+    assert set(service.summary(key).tags) == {"配色", "Water"}
+    QTest.mouseDClick(panel.rating, Qt.MouseButton.LeftButton)
+    assert editor.rating.value == 4
+    QTest.mouseClick(editor.rating.stars[1], Qt.MouseButton.LeftButton)
+    wait_for(lambda: "2 星" in panel.rating.text())
+    assert service.summary(key).rating == 2
+    QTest.mouseDClick(panel.rating, Qt.MouseButton.LeftButton)
+    editor.rating.clear.click()
+    wait_for(lambda: not window._busy and panel.author.text() == "作者甲")
+    assert service.summary(key).rating == 0
+
+
+def test_inline_name_duplicate_and_preview(window: MainWindow) -> None:
+    panel, editor = window.details, window.details.inline
+    key = select(window, "手稿")
+    wait_for(panel.copy_source.isVisible)
+    row = window.grid.selectedIndexes()[0].row()
+    asset = window.model.asset(row)
+    window.preview.show_row(row)
+    wait_for(lambda: window.preview.actual.isEnabled() and panel.author.text() == "作者甲")
+    QTest.mouseDClick(panel.name, Qt.MouseButton.LeftButton)
+    assert editor.line.text() == "手稿"
+    editor.line.setText("ignored")
+    QTest.keyClick(editor.line, Qt.Key.Key_Escape)
+    assert window.preview.isVisible() and panel.name.text() == "手稿.png"
+    QTest.mouseDClick(panel.name, Qt.MouseButton.LeftButton)
+    editor.line.clear()
+    QTest.keyClick(editor.line, Qt.Key.Key_Return)
+    assert editor.error.isVisible()
+    editor.line.setText("a/b")
+    QTest.keyClick(editor.line, Qt.Key.Key_Return)
+    wait_for(lambda: not window._busy and "路径" in editor.error.text())
+    assert editor.line.text() == "a/b"
+    editor.line.setText("临摹.png")
+    QTest.keyClick(editor.line, Qt.Key.Key_Return)
+    wait_for(lambda: not window._busy and panel.name.text() == "临摹.png" and panel.copy_source.isVisible())
+    assert window.preview.isVisible() and window.preview.title.text() == "临摹.png"
+    assert sum(window.model.index(i).data() == "临摹.png" for i in range(3)) == 2
+    assert window.model.asset(row).image.relative_path == asset.image.relative_path
+    assert window._selected_ids() == (key,)
+
+
+def test_inline_blur_only_writes_to_original_asset(window: MainWindow) -> None:
+    panel, editor = window.details, window.details.inline
+    key = select(window, "手稿")
+    wait_for(panel.copy_source.isVisible)
+    QTest.mouseDClick(panel.author, Qt.MouseButton.LeftButton)
+    assert editor.line.hasFocus()
+    editor.line.setText("新署名")
+    other = select(window, "留白")
+    wait_for(lambda: not window._busy and panel.source.text() == "未记录")
+    service = MetadataService(window.model.library)
+    assert service.summary(key).author == "新署名"
+    assert service.summary(other).author == "" and panel.author.text() == ""
+    assert window._selected_ids() == (other,) and not editor.isVisible()
+
+
+def test_inline_close_preserves_invalid_draft_then_waits_for_write(window: MainWindow) -> None:
+    panel, editor = window.details, window.details.inline
+    key = select(window, "手稿")
+    service = MetadataService(window.model.library)
+    wait_for(panel.copy_source.isVisible)
+    QTest.mouseDClick(panel.name, Qt.MouseButton.LeftButton)
+    editor.line.setText("a/b")
+    window.close()
+    wait_for(lambda: not window._busy and editor.error.isVisible())
+    assert window.isVisible() and editor.line.text() == "a/b"
+    QTest.mouseClick(editor.cancel, Qt.MouseButton.LeftButton)
+    assert not window._busy and not editor.isVisible()
+    QTest.mouseDClick(panel.note, Qt.MouseButton.LeftButton)
+    editor.multi.setPlainText("关闭后保留")
+    window.close()
+    wait_for(lambda: not window.isVisible())
+    assert service.summary(key).note == "关闭后保留"
+
+
+def test_inline_rename_removes_nonmatching_search_hit(window: MainWindow) -> None:
+    window.search.text.setText("手稿")
+    wait_for(lambda: window.model.rowCount() == 1)
+    key = select(window, "手稿")
+    panel = window.details
+    wait_for(panel.copy_source.isVisible)
+    QTest.mouseDClick(panel.name, Qt.MouseButton.LeftButton)
+    panel.inline.line.setText("新的作品")
+    QTest.keyClick(panel.inline.line, Qt.Key.Key_Return)
+    wait_for(lambda: not window._busy and window.model.rowCount() == 0 and window.empty.isVisible())
+    assert window.search.text.text() == "手稿" and not window._selected_ids()
+    assert details.read_details(window.model.library, key).asset.image.name == "新的作品.png"
+
+
+def test_single_click_preview_saved_source_and_folder_navigation(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, open_url: Mock,
 ) -> None:
     panel = window.details
     assert panel.isVisible() and not window.metadata.isVisible()
@@ -122,11 +293,31 @@ def test_single_click_preview_saved_source_and_folder_navigation(
     assert EMBEDDED not in labels(panel) and not panel.source_action.isVisible()
     copied = []
     monkeypatch.setattr(QApplication.clipboard(), "setText", copied.append)
-    panel.copy_source.click()
-    assert copied == [MANUAL]
-    assert panel.expand_source.isVisible()
-    panel.expand_source.click()
+    assert panel.expand_source.isVisible() and panel.source.text() != MANUAL
+    assert panel.open_source.isVisible() and panel.open_source.isEnabled()
+    assert not panel.open_source.text() and not panel.open_source.icon().isNull()
+    assert "浏览器" in panel.open_source.accessibleName()
+    assert min(panel.open_source.width(), panel.open_source.height()) >= 32
+    panel.scroll.ensureWidgetVisible(panel.source)
+    viewport = panel.scroll.viewport()
+
+    def click_at(widget: QWidget, expected: QWidget) -> None:
+        point = widget.mapTo(viewport, widget.rect().center())
+        receiver = viewport.childAt(point)
+        assert receiver is expected
+        QTest.mouseClick(receiver, Qt.MouseButton.LeftButton, pos=receiver.mapFrom(viewport, point))
+
+    assert panel.copy_source.geometry().right() < panel.expand_source.geometry().left()
+    assert panel.expand_source.geometry().right() < panel.open_source.geometry().left()
+    click_at(panel.source, panel.copy_source)
+    wait_for(lambda: copied == [MANUAL])
+    open_url.assert_not_called()
+    click_at(panel.open_source, panel.open_source)
+    open_url.assert_called_once_with(QUrl(MANUAL))
+    click_at(panel.expand_source, panel.expand_source)
     assert panel.source.text() == MANUAL
+    assert copied == [MANUAL]
+    open_url.assert_called_once()
     assert [button.text() for button in panel.folder_buttons] == ["人物 / 速写"]
     window.add_dropped_assets(target, (key,))
     wait_for(lambda: not window._busy and len(panel.folder_buttons) == 2)
@@ -136,6 +327,55 @@ def test_single_click_preview_saved_source_and_folder_navigation(
     buttons["风景 / 速写"].click()
     wait_for(lambda: window.model.folder_id == target and window.model.rowCount() == 1)
     assert window.folders.folder_id == target and window.model.asset(0).id == key
+
+
+def test_source_link_tracks_selection_without_adopting_metadata(window: MainWindow, open_url: Mock) -> None:
+    panel = window.details
+    select(window, "手稿")
+    wait_for(panel.open_source.isVisible)
+    key = select(window, "临摹")
+    assert not panel.open_source.isVisible()
+    panel.open_source.click()  # A delayed click during the new read must not launch the old URL.
+    wait_for(panel.open_source.isVisible)
+    open_url.assert_not_called()
+    QTest.mouseClick(panel.open_source, Qt.MouseButton.LeftButton)
+    open_url.assert_called_once_with(QUrl(EMBEDDED))
+    assert MetadataService(window.model.library).read([key]).source_url == ""
+    select(window, "留白")
+    wait_for(lambda: panel.source.text() == "未记录")
+    assert not panel.open_source.isVisible()
+    panel.open_source.click()
+    open_url.assert_called_once()
+
+
+@pytest.mark.parametrize("value", [
+    "设计年鉴，第 8 页", "example.invalid/page", "file:///C:/example.png", "javascript:alert(1)",
+    "mailto:test@example.invalid", "https:///missing-host", "https://user:pass@example.invalid/page",
+])
+def test_non_web_and_unsafe_sources_remain_copyable(
+    window: MainWindow, open_url: Mock, monkeypatch: pytest.MonkeyPatch, value: str,
+) -> None:
+    panel = window.details
+    select_with_source(window, value)
+    assert not panel.open_source.isVisible()
+    panel.open_source.click()
+    copied = []
+    monkeypatch.setattr(QApplication.clipboard(), "setText", copied.append)
+    panel.copy_source.click()
+    assert copied == [value]
+    open_url.assert_not_called()
+
+
+def test_source_link_reports_failed_browser_launch_inline(window: MainWindow, open_url: Mock) -> None:
+    panel = window.details
+    value = "http://example.invalid/work?id=123#detail"
+    open_url.return_value = False
+    select_with_source(window, value)
+    assert panel.open_source.isVisible()
+    QTest.mouseClick(panel.open_source, Qt.MouseButton.LeftButton)
+    open_url.assert_called_once_with(QUrl(value))
+    assert "无法打开来源" in panel.title.text() and QApplication.activeModalWidget() is None
+    assert panel.copy_source.isVisible()
 
 
 @pytest.mark.parametrize(("name", "draft"), [("临摹", EMBEDDED), ("留白", "")])
@@ -182,16 +422,18 @@ def test_palette_shared_with_toolbar_copy_hex_and_filter(
     wait_for(lambda: sum(b.isVisible() for b in panel.swatches) == 2)
     assert not search.colors.isVisible()
     assert [b.property("hex") for b in panel.swatches if b.isVisible()] == ["#FF0000", "#0000FF"]
-    assert "75%" in panel.copies[0].text() and "25%" in panel.copies[1].text()
-    assert panel.swatches[0].width() > panel.swatches[1].width()
-    panel.copies[1].click()
+    red, blue = panel.swatches[:2]
+    assert red.width() == blue.width() >= 32 and min(red.height(), blue.height()) >= 32
+    assert "#FF0000" in red.toolTip() and "75.0%" in red.toolTip()
+    assert "#0000FF" in blue.toolTip() and "25.0%" in blue.toolTip()
+    QTest.mouseClick(blue, Qt.MouseButton.RightButton)
     assert copied == ["#0000FF"] and not window.model.query.active
     search.palette_button.click()
     wait_for(search.colors.swatches[1].isVisible)
     assert decoded == [(80, 40)]
     search.palette_button.click()
     wait_for(lambda: panel.swatches[1].isVisible())
-    panel.swatches[1].click()
+    QTest.mouseClick(blue, Qt.MouseButton.LeftButton)
     wait_for(lambda: window.model.rowCount() == 1 and window.model.query.color is not None)
     assert window.model.query.color == ColorFilter("#0000FF")
     assert window.model.asset(0).image.name == "手稿.png"
@@ -230,7 +472,7 @@ def test_compact_details_scroll_and_collapsed_grid(window: MainWindow) -> None:
     width = window.grid.viewport().width()
     key = select(window, "手稿")
     toggle.click()
-    wait_for(lambda: panel.copy_source.isVisible() and panel.copies[1].isVisible())
+    wait_for(lambda: panel.open_source.isVisible() and panel.swatches[1].isVisible())
     panel.expand_source.click()
     wait_for(lambda: panel.source.text() == MANUAL)
     assert panel.source.height() >= 4 * panel.source.fontMetrics().lineSpacing()
@@ -319,6 +561,7 @@ def test_late_embedded_source_cannot_cross_libraries(
         release.set()
     wait_for(lambda: not panel.tasks.pool.activeThreadCount())
     assert panel.source.text() == "未记录" and not panel.copy_source.isVisible()
+    assert not panel.open_source.isVisible()
     assert get_ident() not in workers
 
 

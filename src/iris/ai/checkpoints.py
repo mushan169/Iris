@@ -1,4 +1,4 @@
-"""Trusted manifests for the two supported local snapshots. No Hub calls."""
+"""Trusted manifests for supported local snapshots. No Hub calls."""
 
 import hashlib
 from dataclasses import dataclass
@@ -12,11 +12,12 @@ class Checkpoint:
     weights_sha256: str
     config_sha256: str
     config_files: tuple[str, ...]
+    weights_file: str = "pytorch_model.bin"
 
     def check_files(self, root: Path) -> Path:
         """Verify configuration and weight presence without reading the large binary."""
         folder = root / self.repo / self.revision
-        files = (*self.config_files, "pytorch_model.bin")
+        files = (*self.config_files, self.weights_file)
         for name in files:
             path = folder / name
             if not path.is_file():
@@ -34,7 +35,7 @@ class Checkpoint:
 
     def verify(self, root: Path) -> Path:
         folder = self.check_files(root)
-        with (folder / "pytorch_model.bin").open("rb") as stream:
+        with (folder / self.weights_file).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != self.weights_sha256:
                 raise ValueError(f"{self.repo} 权重校验失败。")
         return folder
@@ -54,4 +55,14 @@ CHINESE_CLIP = Checkpoint(
     "7b7b583c210c867410bc6bdb8a55fe14eec62999e0a9ea31ff222dc501f9cfbe",
     "dfbb75f0a66621140058748d7f5ce0c1c9b8dee84474a87a9785ca15d65a9ff6",
     ("config.json", "preprocessor_config.json", "vocab.txt"),
+)
+QWEN_VL = Checkpoint(
+    "Qwen/Qwen3-VL-Embedding-2B",
+    "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda",
+    "c73fa9caeddeb3ff831d46c085a7a5708343248ca777e90f2d486964464509c1",
+    "97782c2a9f71f4569b1c57c3102987440b28918b8dc139f4579040c55383978f",
+    ("added_tokens.json", "chat_template.jinja", "config.json", "merges.txt",
+     "preprocessor_config.json", "special_tokens_map.json", "tokenizer.json",
+     "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"),
+    weights_file="model.safetensors",
 )

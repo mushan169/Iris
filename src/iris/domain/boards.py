@@ -5,6 +5,7 @@ from typing import Literal, Protocol
 from unicodedata import category, normalize
 from uuid import UUID
 
+from iris.domain.assets import ImageRegion
 from iris.domain.library import LibraryError
 
 MAX_BOARD_ITEMS = 500
@@ -34,6 +35,7 @@ class BoardItem:
     # Signed factors in image-local axes, independent of the uniform scale.
     stretch_x: float = 1.0
     stretch_y: float = 1.0
+    region: ImageRegion | None = None
 
     def validate(self) -> None:
         if not isinstance(self.id, UUID) or self.status not in ("active", "trashed", "missing"):
@@ -43,6 +45,10 @@ class BoardItem:
                 raise LibraryError("已删除的占位图项不能指定素材。")
         elif not isinstance(self.asset_id, UUID):
             raise LibraryError("参考板素材标识无效。")
+        if self.region is not None and (
+            not isinstance(self.region, ImageRegion) or max(self.region.right, self.region.bottom) >= 2**31
+        ):
+            raise LibraryError("参考板图块的原图选区无效。")
         if (
             any(type(v) not in (int, float) for v in (self.x, self.y, self.scale, self.rotation))
             or not -MAX_COORDINATE <= self.x <= MAX_COORDINATE

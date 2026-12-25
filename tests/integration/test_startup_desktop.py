@@ -27,10 +27,16 @@ def app() -> QApplication:
 def wait_for(ready: Callable[[], bool]) -> None:
     loop = QEventLoop()
     poll = QTimer(loop)
+    timeout = QTimer(loop)
     poll.timeout.connect(lambda: loop.quit() if ready() else None)
+    timeout.timeout.connect(loop.quit)
     poll.start(10)
-    QTimer.singleShot(10000, loop, loop.quit)
-    loop.exec()
+    timeout.start(10000)
+    try:
+        loop.exec()
+    finally:
+        poll.stop()
+        timeout.stop()
     assert ready()
 
 
@@ -46,6 +52,44 @@ def desktop(app: QApplication, session: DesktopSession | None) -> Iterator[MainW
         wait_for(lambda: not window.isVisible())
         window.deleteLater()
         app.processEvents()
+
+
+def test_menu_preferences_survive_immediate_exit_and_skipped_reopen(app: QApplication, tmp_path: Path) -> None:
+    session = DesktopSession(tmp_path / "session.ini")
+    library = LibraryService().create(tmp_path / "绘画")
+    assert session.remember(library)
+    with desktop(app, session) as window:
+        assert window.model.library == library
+        window.app_menu.sync()
+        window.app_menu.include_subfolders.trigger()
+        window.app_menu.reopen_last_library.trigger()
+    with desktop(app, session) as window:
+        assert window.model.library is None
+        assert session.last_library() == (library.root, library.id)
+        window.app_menu.sync()
+        assert not window.app_menu.include_subfolders.isChecked()
+        assert not window.app_menu.reopen_last_library.isChecked()
+        window.app_menu.reopen_last_library.trigger()
+    with desktop(app, session) as window:
+        assert window.model.library == library
+        assert not window.folders.tree.include_subfolders
+        assert window.preferences.reopen_last_library
+
+
+def test_theme_menu_switches_and_persists_without_library(app: QApplication, tmp_path: Path) -> None:
+    session = DesktopSession(tmp_path / "session.ini")
+    with desktop(app, session) as window:
+        assert window.app_menu.dark.isChecked()
+        original = window.styleSheet()
+        window.app_menu.light.trigger()
+        assert window.app_menu.light.isChecked() and not window.app_menu.dark.isChecked()
+        assert "#f6f7fb" in window.styleSheet()
+        assert window.header.palette().windowText().color().lightness() < 128
+    with desktop(app, session) as window:
+        assert window.preferences.light_theme and window.app_menu.light.isChecked()
+        window.app_menu.dark.trigger()
+        assert window.styleSheet() == original
+    assert not session.preferences().light_theme
 
 
 def test_restart_reopens_last_successful_selection(app: QApplication, tmp_path: Path) -> None:
@@ -149,9 +193,11 @@ import sys
 from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtWidgets import QApplication
 from iris.main import main
+from iris.ui.clip_bridge import ChromeDrop
 from iris.ui.main_window import MainWindow
 
 app = QApplication(["Iris", "-platform", "offscreen"])
+ChromeDrop.port = 0
 QStandardPaths.writableLocation = lambda location: sys.argv[1]
 def check():
     window = next(w for w in app.topLevelWidgets() if isinstance(w, MainWindow))

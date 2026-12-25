@@ -1,5 +1,9 @@
 # 开发辅助脚本
 
+## R22 调色盘试用
+
+在项目根目录使用安装了 `.[gui]` 的环境运行 `python -X utf8 -m scripts.preview_palettes`。脚本在系统临时目录创建独立设置和素材库，导入 13 张合成图并生成 5 个盘。启动后直接显示「黄昏」，关闭调色盘窗口可回到图片收藏。选「落日归帆」或「临风起舞」查看主色和示例来源，只有点击链环才会在浏览器打开 `example.com`。演示禁用切换素材库，退出 Iris 后清理临时目录。导出到其他目录的 ACO 会保留。见[操作与实机核对](../docs/benchmarks/r22.md)。
+
 ## M1 素材库验收
 
 在项目根目录使用已安装 `.[gui,dev]` 的 Python 3.12 环境。以下命令先跑小样本，再跑完整验收。
@@ -53,3 +57,7 @@ python -X utf8 -m scripts.benchmark_m6 --backup
 ## M6 Windows 候选包
 
 [构建脚本](package_windows.py)使用与源码一致的独立安装环境，只打包基础桌面程序。解压生成的 ZIP 后会在临时目录运行 `Iris.exe --smoke-test`。安装、验证、包内文件和同名输出保护见[构建及实测记录](../docs/benchmarks/m6-windows.md)。
+
+## M7-02 调色盘反查
+
+在项目根目录运行 `python -X utf8 -m scripts.preview_palettes`。临时演示库的 13 张图片均已提色，可从「黄昏」盘直接点击「多色筛选」，按[三色示例](../docs/benchmarks/m7-02.md)查找四张插画，退出后清理演示库。

@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from iris.domain.library import LibraryError, UnsupportedVersionError
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 
 
 def _configure(connection: sqlite3.Connection) -> None:
@@ -351,6 +351,20 @@ def _migrate_11_to_12(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 12")
 
 
+def _migrate_12_to_13(connection: sqlite3.Connection) -> None:
+    from iris.infrastructure.database.saved_palettes import create_palette_tables
+
+    create_palette_tables(connection)
+    connection.execute("PRAGMA user_version = 13")
+
+
+def _migrate_13_to_14(connection: sqlite3.Connection) -> None:
+    from iris.infrastructure.database.boards import create_region_table
+
+    create_region_table(connection)
+    connection.execute("PRAGMA user_version = 14")
+
+
 def _upgrade(connection: sqlite3.Connection, version: int) -> None:
     if version == 1:
         _migrate_1_to_2(connection)
@@ -374,6 +388,10 @@ def _upgrade(connection: sqlite3.Connection, version: int) -> None:
         _migrate_10_to_11(connection)
     if version <= 11:
         _migrate_11_to_12(connection)
+    if version <= 12:
+        _migrate_12_to_13(connection)
+    if version <= 13:
+        _migrate_13_to_14(connection)
 
 
 def initial_database(library_id: UUID) -> bytes:
@@ -421,6 +439,10 @@ def check_identity(db: sqlite3.Connection, library_id: UUID, *, allow_upgrade: b
         raise LibraryError("素材库缺少智能文件夹或参考板数据表。")
     if version >= 10 and "import_targets" not in tables:
         raise LibraryError("素材库缺少导入目标记录表。")
+    if version >= 13 and not {"palette_groups", "saved_palettes", "saved_swatches"} <= tables:
+        raise LibraryError("素材库缺少个人调色盘数据表。")
+    if version >= 14 and "board_regions" not in tables:
+        raise LibraryError("素材库缺少参考板选区数据表。")
     return version
 
 
@@ -468,7 +490,11 @@ def inspect_database(path: Path, library_id: UUID, *, full: bool = False) -> int
             from iris.infrastructure.database.smart_folders import verify_smart_folder_tables
 
             verify_smart_folder_tables(db)
-            verify_board_tables(db, with_stretch=version >= 12)
+            verify_board_tables(db, with_stretch=version >= 12, with_regions=version >= 14)
+        if version >= 13:
+            from iris.infrastructure.database.saved_palettes import verify_palette_tables
+
+            verify_palette_tables(db)
         if version >= 11:
             if db.execute("PRAGMA index_info(asset_digest)").fetchall() != [(0, 1, "sha256")]:
                 raise LibraryError("素材库缺少内容摘要索引。")
@@ -497,8 +523,15 @@ def verify_database(
     """Back up the verified original once, even across multiple migration steps."""
     version = inspect_database(path, library_id)
     if version < SCHEMA_VERSION:
-        with transaction(path, write=True, migrate=True) as db:
-            if check_identity(db, library_id, allow_upgrade=True) != version:
-                raise LibraryError("数据库版本已变化，请重新打开素材库。")
-            _backup(path, version, on_backup)
-            _upgrade(db, version)
+        upgrade_database(path, library_id, version, on_backup=on_backup)
+
+
+def upgrade_database(
+    path: Path, library_id: UUID, version: int, *, on_backup: Callable[[Path], None] | None = None,
+) -> None:
+    """Recheck the inspected source version inside the migration transaction."""
+    with transaction(path, write=True, migrate=True) as db:
+        if not 1 <= version < SCHEMA_VERSION or check_identity(db, library_id, allow_upgrade=True) != version:
+            raise LibraryError("数据库版本已变化，请重新打开素材库。")
+        _backup(path, version, on_backup)
+        _upgrade(db, version)

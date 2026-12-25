@@ -111,6 +111,8 @@ def run_desktop(root: Path, count: int, source: Path | None) -> Session:
     app = QApplication(["Iris", "-platform", "offscreen"])
     app.setQuitOnLastWindowClosed(False)
     window = MainWindow()
+    # A temporary benchmark library should never occupy the user's extension port.
+    window.chrome_drop.port = 0
     model, grid = window.model, window.grid
     ready: set[int] = set()
     errors: list[str] = []
@@ -177,6 +179,10 @@ def run_desktop(root: Path, count: int, source: Path | None) -> Session:
         preview_rows = {asset.image.format: i for i, asset in enumerate(assets)}
         if set(preview_rows) != {"JPEG", "PNG", "WEBP", "BMP"}:
             raise RuntimeError("Expected all four supported formats")
+        # Keep the M1 read-only preview check independent of the inspector's
+        # delayed palette writes. The full database signature must stay identical.
+        window.footer.inspector.setChecked(False)
+        window.preview.inspector.setChecked(False)
         for row in preview_rows.values():
             window.preview.show_row(row)
             wait_for(window.preview.actual.isEnabled, f"preview {row}")

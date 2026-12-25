@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
+from iris.domain.assets import ImageRegion
 from iris.domain.boards import Board, BoardItem, BoardSummary
 from iris.domain.library import LibraryError
 from iris.infrastructure.database.access import LibraryRepository
@@ -38,15 +39,56 @@ def create_board_tables(db: sqlite3.Connection) -> None:
     db.execute("CREATE INDEX board_asset ON board_items(asset_id)")
 
 
+def create_region_table(db: sqlite3.Connection) -> None:
+    # A missing row denotes a whole image. Purging the asset keeps the placement and its bounds.
+    db.execute("""
+        CREATE TABLE board_regions (
+            item_id TEXT PRIMARY KEY NOT NULL REFERENCES board_items(id) ON DELETE CASCADE,
+            left_px INTEGER NOT NULL CHECK (typeof(left_px) = 'integer' AND left_px >= 0),
+            top_px INTEGER NOT NULL CHECK (typeof(top_px) = 'integer' AND top_px >= 0),
+            right_px INTEGER NOT NULL CHECK (typeof(right_px) = 'integer' AND right_px <= 2147483647),
+            bottom_px INTEGER NOT NULL CHECK (typeof(bottom_px) = 'integer' AND bottom_px <= 2147483647),
+            CHECK (left_px < right_px AND top_px < bottom_px)
+        ) WITHOUT ROWID
+    """)
+
+
 def _uuid(value: str) -> UUID:
     if not isinstance(value, str) or str(key := UUID(value)) != value:
         raise LibraryError("参考板中存在无效的标识。")
     return key
 
 
-def _items(db: sqlite3.Connection, board_id: str, *, with_stretch: bool = True) -> tuple[BoardItem, ...]:
-    # Inspection also reads v9–11 snapshots before any migration or restore.
+def _check_bounds(region: ImageRegion, width: int, height: int) -> None:
+    # Stored dimensions precede EXIF correction. The image service checks the actual orientation.
+    if type(width) is not int or type(height) is not int:
+        raise LibraryError("参考板选区的原图尺寸无效。")
+    if not ((region.right <= width and region.bottom <= height)
+            or (region.right <= height and region.bottom <= width)):
+        raise LibraryError("参考板选区超出原图范围。")
+
+
+def _regions(db: sqlite3.Connection, board_id: str) -> dict[str, ImageRegion]:
+    rows = db.execute("""
+        SELECT r.item_id, r.left_px, r.top_px, r.right_px, r.bottom_px, a.width, a.height
+        FROM board_items i JOIN board_regions r ON r.item_id = i.id
+        LEFT JOIN assets a ON a.id = i.asset_id WHERE i.board_id = ?
+    """, (board_id,))
+    regions = {}
+    for key, left, top, right, bottom, width, height in rows:
+        region = ImageRegion(left, top, right, bottom)
+        if width is not None:
+            _check_bounds(region, width, height)
+        regions[key] = region
+    return regions
+
+
+def _items(
+    db: sqlite3.Connection, board_id: str, *, with_stretch: bool = True, with_regions: bool = True,
+) -> tuple[BoardItem, ...]:
+    # Inspection also reads v9–13 snapshots before any migration or restore.
     axes = "i.stretch_x, i.stretch_y" if with_stretch else "1.0, 1.0"
+    regions = _regions(db, board_id) if with_regions else {}
     rows = db.execute(f"""
         SELECT i.id, i.asset_id, i.x, i.y, i.scale, i.rotation, i.z_order, a.imported_at, a.deleted_at,
                {axes}
@@ -60,12 +102,14 @@ def _items(db: sqlite3.Connection, board_id: str, *, with_stretch: bool = True) 
         items.append(BoardItem(
             _uuid(key), _uuid(asset) if asset is not None else None, x, y, scale, rotation, z,
             "missing" if asset is None else "trashed" if deleted is not None else "active",
-            stretch_x, stretch_y,
+            stretch_x, stretch_y, regions.get(key),
         ))
     return tuple(items)
 
 
-def verify_board_tables(db: sqlite3.Connection, *, with_stretch: bool = True) -> None:
+def verify_board_tables(
+    db: sqlite3.Connection, *, with_stretch: bool = True, with_regions: bool = True,
+) -> None:
     # Even an empty library must have every placement column and both delete rules.
     db.execute("SELECT id, board_id, asset_id, x, y, scale, rotation, z_order FROM board_items LIMIT 0")
     if with_stretch:
@@ -73,10 +117,19 @@ def verify_board_tables(db: sqlite3.Connection, *, with_stretch: bool = True) ->
     links = {(row[3], row[2], row[4], row[6]) for row in db.execute("PRAGMA foreign_key_list(board_items)")}
     if links != {("board_id", "boards", "id", "CASCADE"), ("asset_id", "assets", "id", "SET NULL")}:
         raise LibraryError("参考板关联缺少删除保护。")
+    if with_regions:
+        columns = {row[1]: (row[2], row[3], row[5]) for row in db.execute("PRAGMA table_info(board_regions)")}
+        edges = ("left_px", "top_px", "right_px", "bottom_px")
+        if columns.get("item_id") != ("TEXT", 1, 1) or any(columns.get(k) != ("INTEGER", 1, 0) for k in edges):
+            raise LibraryError("参考板选区字段无效。")
+        links = {(r[3], r[2], r[4], r[6]) for r in db.execute("PRAGMA foreign_key_list(board_regions)")}
+        if links != {("item_id", "board_items", "id", "CASCADE")}:
+            raise LibraryError("参考板选区关联缺少删除保护。")
     for key, name, folded, revision, updated in db.execute(
         "SELECT id, name, name_key, revision, updated_at FROM boards"
     ):
-        board = Board(_uuid(key), name, revision, _items(db, key, with_stretch=with_stretch)).validated()
+        items = _items(db, key, with_stretch=with_stretch, with_regions=with_regions)
+        board = Board(_uuid(key), name, revision, items).validated()
         if (board.name != name or board.name.casefold() != folded or revision == 0
                 or not isinstance(updated, str) or datetime.fromisoformat(updated).tzinfo is None):
             raise LibraryError("参考板记录无效。")
@@ -91,11 +144,17 @@ def _check_references(db: sqlite3.Connection, board: Board) -> None:
             old = previous[item.id]
             if old.status != item.status or old.asset_id != item.asset_id:
                 raise LibraryError("素材状态已变化，请重新打开参考板。")
-        elif item.status != "active" or not db.execute(
-            "SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL",
+            if old.region != item.region:
+                raise LibraryError("已有图块的原图选区不可更改，请重新添加图块。")
+            continue
+        size = db.execute(
+            "SELECT width, height FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL",
             (str(item.asset_id),),
-        ).fetchone():
+        ).fetchone()
+        if item.status != "active" or size is None:
             raise LibraryError("无法添加素材，请确认素材仍在库中且未移入回收站。")
+        if item.region is not None:
+            _check_bounds(item.region, *size)
 
 
 class SQLiteBoardRepository(LibraryRepository):
@@ -148,6 +207,13 @@ class SQLiteBoardRepository(LibraryRepository):
                 (str(item.id), key, str(item.asset_id) if item.asset_id is not None else None,
                  item.x, item.y, item.scale, item.rotation, item.z_order, item.stretch_x, item.stretch_y)
                 for item in board.items
+            ))
+            db.executemany("""
+                INSERT INTO board_regions(item_id, left_px, top_px, right_px, bottom_px)
+                VALUES (?, ?, ?, ?, ?)
+            """, (
+                (str(item.id), item.region.left, item.region.top, item.region.right, item.region.bottom)
+                for item in board.items if item.region is not None
             ))
         return replace(board, revision=board.revision + 1)
 

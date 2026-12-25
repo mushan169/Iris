@@ -14,8 +14,8 @@ def required_binary(entry):
     if path.parts[0] != "PySide6":
         return True
     return path.name in {
-        "QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "pyside6.abi3.dll",
-        "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll",
+        "QtCore.pyd", "QtGui.pyd", "QtSvg.pyd", "QtWidgets.pyd", "pyside6.abi3.dll",
+        "Qt6Core.dll", "Qt6Gui.dll", "Qt6Svg.dll", "Qt6Widgets.dll",
         "qwindows.dll", "qoffscreen.dll", "qmodernwindowsstyle.dll",
     } or path.name.upper().startswith(("VCRUNTIME", "MSVCP"))
 

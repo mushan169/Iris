@@ -8,14 +8,15 @@ from threading import Event
 from typing import Literal
 from uuid import UUID
 
-from iris.ai import loaded_encoder
-from iris.ai.checkpoints import CHINESE_CLIP, CLIP, Checkpoint
+from iris.ai import MultimodalEncoder, loaded_encoder
+from iris.ai.checkpoints import CHINESE_CLIP, CLIP, QWEN_VL, Checkpoint
 from iris.ai.clip import LocalClipEncoder, cuda_available, local_model_info
+from iris.ai.qwen import LocalQwenEncoder, qwen_model_info
 from iris.domain.assets import AssetQuery
 from iris.domain.embeddings import EmbeddingProgress, ModelInfo, SearchHit
 from iris.domain.library import Library, LibraryError
 from iris.services.embeddings import EmbeddingService
-from iris.services.search import SearchService
+from iris.services.search import RegionQuery, SearchService
 from iris.services.suggestions import TagSuggestion, TagSuggestionService
 
 
@@ -25,16 +26,16 @@ class DeviceUnavailableError(LibraryError):
 
 @dataclass(frozen=True, slots=True)
 class AISettings:
-    model: Literal["chinese", "clip"] = "chinese"
+    model: Literal["chinese", "clip", "qwen"] = "chinese"
     device: Literal["auto", "cpu", "cuda"] = "auto"
 
     def __post_init__(self) -> None:
-        if self.model not in ("chinese", "clip") or self.device not in ("auto", "cpu", "cuda"):
+        if self.model not in ("chinese", "clip", "qwen") or self.device not in ("auto", "cpu", "cuda"):
             raise LibraryError("请选择支持的模型和运行设备。")
 
     @property
     def snapshot(self) -> Checkpoint:
-        return CHINESE_CLIP if self.model == "chinese" else CLIP
+        return {"chinese": CHINESE_CLIP, "clip": CLIP, "qwen": QWEN_VL}[self.model]
 
 
 def _device_failure(error: BaseException | None) -> str | None:
@@ -57,7 +58,7 @@ class AISession:
     def __init__(self, root: Path = Path("models")) -> None:
         self._root = root
         self._settings: AISettings | None = None
-        self._encoder: LocalClipEncoder | None = None
+        self._encoder: MultimodalEncoder | None = None
         self._resources = ExitStack()
         self._suggestions = TagSuggestionService()
         self.active_device = ""
@@ -73,10 +74,12 @@ class AISession:
             if self._settings == settings:
                 return self._encoder.model_info()
             self.close()
+        if settings.model == "qwen":
+            return qwen_model_info(self._root)
         return local_model_info(settings.snapshot, self._root)
 
     @contextmanager
-    def _using(self, settings: AISettings, info: ModelInfo) -> Iterator[LocalClipEncoder]:
+    def _using(self, settings: AISettings, info: ModelInfo) -> Iterator[MultimodalEncoder]:
         try:
             if self._encoder is None:
                 use_gpu = settings.device != "cpu" and cuda_available()
@@ -84,7 +87,8 @@ class AISession:
                     raise DeviceUnavailableError("CUDA 不可用，请切换到 CPU。")
                 device: Literal["cuda", "cpu"] = "cuda" if use_gpu else "cpu"
                 self.active_device = device
-                encoder = LocalClipEncoder(settings.snapshot, self._root, device=device)
+                encoder = (LocalQwenEncoder(self._root, device=device) if settings.model == "qwen"
+                           else LocalClipEncoder(settings.snapshot, self._root, device=device))
                 self._resources.enter_context(loaded_encoder(encoder))
                 if encoder.model_info() != info:
                     raise LibraryError("预处理版本不匹配，请检查 AI 环境。")
@@ -112,7 +116,7 @@ class AISession:
         with self._using(settings, info) as encoder:
             return self._suggestions.suggest(
                 library, asset_id, encoder,
-                language="zh" if settings.model == "chinese" else "en", cancel=cancel,
+                language="en" if settings.model == "clip" else "zh", cancel=cancel,
             )
 
     def index(
@@ -136,14 +140,23 @@ class AISession:
         return service.progress(info)
 
     def search(
-        self, library: Library, settings: AISettings, source: str | UUID | Path, *,
-        query: AssetQuery, folder_id: UUID | None, top_k: int,
+        self, library: Library, settings: AISettings, source: str | UUID | Path | RegionQuery, *,
+        query: AssetQuery, folder_id: UUID | None, top_k: int, cancel: Event | None = None,
     ) -> tuple[SearchHit, ...]:
+        if cancel is not None and cancel.is_set():
+            return ()
         info = self._info(settings)
+        if cancel is not None and cancel.is_set():
+            return ()
         service = SearchService(library)
         if isinstance(source, UUID) and EmbeddingService(library).get(source, info) is not None:
             return service.by_asset(source, info, query=query, folder_id=folder_id, top_k=top_k)
         with self._using(settings, info) as encoder:
+            if isinstance(source, RegionQuery):
+                return service.by_region(
+                    source.asset_id, source.region, encoder, query=query, folder_id=folder_id,
+                    top_k=top_k, cancel=cancel,
+                )
             if isinstance(source, UUID):
                 return service.by_asset(source, encoder, query=query, folder_id=folder_id, top_k=top_k)
             if isinstance(source, Path):

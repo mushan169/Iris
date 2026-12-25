@@ -207,19 +207,25 @@ def _report(
 class LocalBackupStore:
     def create(self, library: Library, destination: Path, task: BackupTask) -> BackupReport:
         task.progress("正在准备备份")
-        with _errors(), _output(destination, library.root, restore=False) as rollback:
+        with (
+            _errors(), import_access(library, wait=False), encoding_access(library),
+            locked_library(library.root) as (current, identity),
+        ):
+            if current.id != library.id:
+                raise LibraryError("素材库已被替换，请重新打开。")
+            return self.create_locked(current, identity, destination, task, SCHEMA_VERSION)
+
+    def create_locked(
+        self, current: Library, identity: bytes, destination: Path, task: BackupTask, version: int,
+    ) -> BackupReport:
+        """Caller holds import, encoding and manifest locks, including during a desktop upgrade."""
+        with _errors(), _output(destination, current.root, restore=False) as rollback:
             db = destination / SNAPSHOT
-            with (
-                import_access(library, wait=False), encoding_access(library),
-                locked_library(library.root) as (current, identity), _errors(),
-            ):
-                if current.id != library.id:
-                    raise LibraryError("素材库已被替换，请重新打开。")
-                write_new(destination / IDENTITY, identity, rollback)
-                write_new(db, b"", rollback)
-                snapshot(current, db, task)
-                schema, originals = inventory(db, current.id, task)
-                _originals(current.root, originals, task, destination, rollback)
+            write_new(destination / IDENTITY, identity, rollback)
+            write_new(db, b"", rollback)
+            snapshot(current, db, task, expected_version=version)
+            schema, originals = inventory(db, current.id, task)
+            _originals(current.root, originals, task, destination, rollback)
             if _read(destination / IDENTITY, MAX_MANIFEST_BYTES) != identity:
                 raise LibraryError("备份的素材库标识校验失败。")
             data = _index(current, identity, schema, _digest(db, task), originals)

@@ -1,12 +1,13 @@
 """Browser toolbar, empty states, and import status."""
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QPainter, QPaintEvent, QPen, QResizeEvent
+from PySide6.QtGui import QAction, QMouseEvent, QPainter, QPaintEvent, QPen, QResizeEvent
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QMenu, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from iris.ui.style import icon, illustration
+from iris.ui.theme import ui_color
 
 
 def restore_text(control: QLineEdit, value: str) -> None:
@@ -24,6 +25,13 @@ def button(text: str, symbol: str, kind: str = "") -> QPushButton:
     return result
 
 
+class SingleClickButton(QPushButton):
+    """A second pen tap must not act on the selection left by the first one."""
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        event.accept()
+
+
 class MenuButton(QPushButton):
     def __init__(self, symbol: str, title: str = "") -> None:
         super().__init__(icon(symbol), title)
@@ -35,7 +43,7 @@ class MenuButton(QPushButton):
         super().paintEvent(event)
         with QPainter(self) as p:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(QPen(QColor("#babac6"), 1.5))
+            p.setPen(QPen(ui_color("#babac6"), 1.5))
             x, y = self.width() - 14, self.height() // 2
             p.drawLine(x - 4, y - 2, x, y + 2)
             p.drawLine(x, y + 2, x + 4, y - 2)
@@ -49,24 +57,19 @@ class Header(QWidget):
         self.setObjectName("header")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         bar = QHBoxLayout(self)
-        bar.setContentsMargins(22, 13, 22, 13)
+        bar.setContentsMargins(13, 13, 22, 13)
         bar.setSpacing(10)
-        mark = QLabel()
-        mark.setPixmap(icon("iris").pixmap(30, 30))
-        bar.addWidget(mark)
-        name = QLabel("Iris")
-        name.setObjectName("brand")
-        bar.addWidget(name)
-        self.divider = QLabel()
-        self.divider.setFixedSize(1, 22)
-        self.divider.setObjectName("rule")
-        bar.addSpacing(8)
-        bar.addWidget(self.divider)
+        self.menu_button = button("", "menu", "flat")
+        self.menu_button.setIconSize(QSize(20, 20))
+        self.menu_button.setFixedWidth(38)
+        self.menu_button.setAccessibleName("主菜单")
+        self.menu_button.setToolTip("主菜单")
+        bar.addWidget(self.menu_button)
         self.library = MenuButton("folder")
         self._library_name = ""
         menu = QMenu(self)
-        self.create = menu.addAction("新建素材库    Ctrl+N")
-        self.open = menu.addAction("打开素材库    Ctrl+O")
+        self.create = menu.addAction("新建素材库\tCtrl+N")
+        self.open = menu.addAction("打开素材库\tCtrl+O")
         menu.addSeparator()
         self.backup = menu.addAction("备份当前素材库…")
         self.restore = menu.addAction("校验或恢复备份…")

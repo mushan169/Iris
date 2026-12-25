@@ -15,6 +15,7 @@ from iris.domain.library import Library
 from iris.services.backup import BackupCancelled, BackupProgress, BackupReport, BackupService
 from iris.ui.controls import button
 from iris.ui.tasks import Tasks
+from iris.ui.theme import themed_style
 
 
 def _run(work: Callable[[], BackupReport]) -> BackupReport | None:
@@ -156,7 +157,7 @@ class BackupDialog(QDialog):
         self._controls()
 
     def _message(self, status: str, detail: str, color: str = "#d7cbff") -> None:
-        self.status.setStyleSheet(f"font-weight: 600; color: {color};")
+        themed_style(self.status, f"font-weight: 600; color: {color};")
         self.status.setText(status)
         self.detail.setText(detail)
 

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chrome 拖放 · Iris</title>
+  <link rel="icon" href="iris32.png">
+  <link rel="stylesheet" href="connect.css">
+  <script type="module" src="connect.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="iris96.png" width="42" height="42" alt="">
+      <h1>Iris <span>网页拖放</span> <small id="version"></small></h1>
+      <span id="state" role="status">检查中</span>
+    </header>
+    <section aria-labelledby="connection">
+      <h2 id="connection">连接桌面端</h2>
+      <p id="guidance" role="status">正在检查连接…</p>
+      <button type="button" id="connect" disabled>连接 Iris</button>
+      <div id="library" class="row" hidden>
+        <div class="summary">
+          <strong id="title"></strong>
+          <small id="count"></small>
+        </div>
+        <button type="button" class="secondary" id="refresh">检查连接</button>
+      </div>
+      <p id="message" role="alert" hidden></p>
+      <div class="foot">
+        <small>本机记住已授权的素材库。可在 Iris 的「文件 → Chrome 拖放」中撤销授权。</small>
+        <button id="disconnect" type="button" class="text" hidden>断开连接</button>
+      </div>
+    </section>
+    <aside>
+      <strong>拖动图片时没有看到右下角面板？</strong>
+      <p>回到原网页并刷新，按住图片向右下角拖动。如果仍未出现，请检查 Chrome 是否允许 Iris 访问该网站。</p>
+    </aside>
+    <footer class="foot">
+      <small>粘贴图片、选择本地文件或导出图片包</small>
+      <a href="review.html" target="_blank" rel="noopener">手动收藏</a>
+    </footer>
+  </main>
+</body>
+</html>

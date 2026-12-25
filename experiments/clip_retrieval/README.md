@@ -68,6 +68,16 @@ $python = ".\local_data\m3-01\Scripts\python.exe"
 
 每次在临时库导入 12 张几何图。每个模型先编码 5 张、再补齐余下 7 张，并检查第三次调用没有重复工作。对 24 条中英文查询和 12 条库内图片查询逐项复算点积与完整排序，检查每张外部原图都能找到库内副本。最后验证按标签过滤后的第一名、整库移动和卸载模型后复用向量。控制台打印两种语言的首位命中数。几何图只用于检查检索流程，真实绘画质量另行评估。
 
+## M7-04 验证局部搜图
+
+在已配好两套快照的环境运行 [verify_region.py](verify_region.py)。脚本只读本地模型，在临时库中将带 EXIF 方向的原图选区与独立样图逐像素对照，再检查整图排名、筛选、来源排除和查询前后库文件摘要。无 CUDA 时只运行 CPU 命令。见[实测记录](../../docs/benchmarks/m7-04.md)。
+
+```powershell
+$env:PYTHONPATH = "src"
+.\local_data\m3-01\Scripts\python.exe -X utf8 -u -m experiments.clip_retrieval.verify_region --device cpu
+.\local_data\m3-01\Scripts\python.exe -X utf8 -u -m experiments.clip_retrieval.verify_region --device cuda
+```
+
 ## M3-04 桌面与模型联合验证
 
 在已有模型环境中首次加入 Qt 和 Iris 后运行[验证脚本](verify_desktop.py)。本机已完成安装，其他机器须先完成上文的运行库和快照准备。没有 CUDA 时只执行 CPU 验证。

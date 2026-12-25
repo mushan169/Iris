@@ -32,7 +32,7 @@ def wait_for(ready: Callable[[], bool]) -> None:
         raise TimeoutError("等待桌面任务超时。")
 
 
-def verify(device: str) -> None:
+def verify(device: str, *, include_qwen: bool = False) -> None:
     app = QApplication(["Iris", "-platform", "offscreen"])
     app.setQuitOnLastWindowClosed(False)
     with TemporaryDirectory() as directory:
@@ -53,7 +53,9 @@ def verify(device: str) -> None:
             wait_for(lambda: window.model.rowCount() == len(cases))
             window.search.ai.click()
             ai.device.setCurrentIndex(ai.device.findData(device))
-            for model in ("chinese", "clip"):
+            models = ("chinese", "clip", "qwen") if include_qwen else ("chinese", "clip")
+            for model in models:
+                assert ai.model.findData(model) >= 0
                 ai.model.setCurrentIndex(ai.model.findData(model))
                 wait_for(ai.tasks.idle)
                 app.processEvents()
@@ -65,13 +67,13 @@ def verify(device: str) -> None:
                 app.processEvents()
                 assert ai.index.isEnabled() and "已停止" in ai.status.text(), ai.status.text()
                 print(device, model, ai.status.text(), flush=True)
-                ai.index.click()
-                wait_for(ai.tasks.idle)
-                app.processEvents()
-                assert ai.bar.value() == len(cases), ai.status.text()
-                ai.text.setText(cases[0].zh if model == "chinese" else cases[0].en)
+                ai.text.setText(cases[0].en if model == "clip" else cases[0].zh)
+                assert ai.submit.isEnabled(), ai.status.text()
                 ai.submit.click()
-                wait_for(lambda: window.model.ranked and window.model.rowCount() == len(cases))
+                wait_for(lambda: ai.tasks.idle() and not ai._action)
+                wait_for(lambda: window.model.ranked or ai.status.objectName() == "aiError")
+                assert window.model.ranked and window.model.rowCount() == len(cases), ai.status.text()
+                assert ai.bar.value() == len(cases), ai.status.text()
                 assert window.model.asset(0).image.name == "0.png"
                 window.grid.setCurrentIndex(window.model.index(0))
                 ai.similar.click()
@@ -93,7 +95,8 @@ def verify(device: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--include-qwen", action="store_true")
     args = parser.parse_args()
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-    verify(args.device)
+    verify(args.device, include_qwen=args.include_qwen)

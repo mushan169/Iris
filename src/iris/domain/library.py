@@ -32,6 +32,16 @@ class Library:
             raise LibraryError("素材库名称无效。")
 
 
+@dataclass(frozen=True, slots=True)
+class LibraryUpgrade:
+    """Identity and version span presented before changing a local library."""
+
+    library: Library
+    source_version: int
+    target_version: int
+    can_backup: bool = True
+
+
 class LibraryStore(Protocol):
     def create(self, library: Library) -> None: ...
 

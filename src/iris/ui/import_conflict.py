@@ -18,6 +18,7 @@ from iris.domain.library import Library
 from iris.services import FolderService, ImageService, Raster
 from iris.services.imports import DuplicateChoice, DuplicateMatch
 from iris.ui.tasks import pixmap
+from iris.ui.theme import themed_style
 
 
 @dataclass(slots=True)
@@ -94,7 +95,7 @@ def _card(photo: QPixmap, image: ImageInfo, title: str, name: str, folder: str) 
     column.setSpacing(6)
     badge = QLabel(title)
     badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    badge.setStyleSheet("color: #cfbfff; font-weight: 600;")
+    themed_style(badge, "color: #cfbfff; font-weight: 600;")
     column.addWidget(badge)
     column.addWidget(_Photo(photo), 1)
     size = image.byte_size / 1024
@@ -117,7 +118,7 @@ class ImportConflictDialog(QDialog):
         self.conflict = conflict
         self.setWindowTitle("重复添加提示")
         self.resize(min(820, parent.width() - 32), min(588, parent.height() - 36))
-        self.setStyleSheet("""
+        themed_style(self, """
             QRadioButton, QCheckBox { spacing: 7px; }
             QRadioButton::indicator, QCheckBox::indicator {
                 width: 14px; height: 14px; border: 1px solid #828392; border-radius: 8px;

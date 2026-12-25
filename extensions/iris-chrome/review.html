@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Iris · 收藏图片</title>
+  <link rel="icon" href="iris32.png">
+  <link rel="stylesheet" href="review.css">
+  <script type="module" src="review.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="iris48.png" alt="" width="26" height="26" draggable="false">
+      <h1>收藏到 Iris</h1>
+      <button id="connect" class="text" type="button">连接 Iris</button>
+      <button id="replace" class="text" type="button">选择本地图片</button>
+      <input id="file" hidden type="file" accept=".png,.jpg,.jpeg,.bmp,.webp">
+    </header>
+    <section id="stage" aria-label="预览图片" draggable="false">
+      <div id="empty">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="4" width="26" height="24" rx="5"/><path d="M3 22l8-8 8 8 5-5 5 5"/><circle cx="22" cy="11" r="2.5"/></svg>
+        <strong id="prompt">粘贴图片或将图片文件拖到这里</strong>
+        <span>在网页图片上右键选择「收藏图片到 Iris」</span>
+      </div>
+      <img id="preview" hidden alt="当前选择的图片" draggable="false">
+      <span id="dimensions" hidden></span>
+    </section>
+    <div class="info">
+      <span id="status" role="status" aria-live="polite"></span>
+      <button id="grant" type="button" hidden>允许读取</button>
+    </div>
+    <div class="field">
+      <label for="source">作品来源</label>
+      <span id="site"></span>
+      <input id="source" type="url" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="粘贴作品页网址">
+    </div>
+    <div class="field">
+      <label for="profile">画师主页</label>
+      <span>用于匹配，可留空</span>
+      <input id="profile" type="url" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="X 或 Pixiv 个人主页">
+    </div>
+    <div class="field">
+      <label for="caption">图注</label>
+      <span id="count"></span>
+      <textarea id="caption" maxlength="500" rows="2" placeholder="可填写作品标题、画师署名或收藏理由"></textarea>
+    </div>
+    <button id="direct" hidden disabled type="button"></button>
+    <footer>
+      <div id="handle" draggable="false" aria-disabled="true">
+        <svg viewBox="0 0 18 22" aria-hidden="true"><path d="M5 4h.1M5 11h.1M5 18h.1M13 4h.1M13 11h.1M13 18h.1"/></svg>
+        <span>拖到 Iris 文件夹</span>
+      </div>
+      <button type="button" id="save" disabled>保存图片包</button>
+    </footer>
+    <p id="tip">拖放时请只在 Iris 中松开。也可保存 .irisclip 稍后导入。</p>
+  </main>
+</body>
+</html>

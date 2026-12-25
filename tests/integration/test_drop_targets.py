@@ -12,7 +12,9 @@ from PySide6.QtGui import QDrag, QDragEnterEvent, QDragLeaveEvent, QDragMoveEven
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
-from iris.services import FolderService, ImportService, LibraryService
+from iris.domain.library import LibraryError
+from iris.services import AssetService, FolderService, ImportService, LibraryService
+from iris.services.drag_files import DragFiles
 from iris.ui.grid import ASSET_MIME
 from iris.ui.main_window import MainWindow
 
@@ -174,6 +176,7 @@ def test_internal_drop_requires_source_grid_and_cancel_cleans_feedback(
 
     monkeypatch.setattr(QDrag, "exec", cancel)
     grid.startDrag(Qt.DropAction.CopyAction)
+    wait_for(lambda: bool(seen))
     assert seen == [False, True]
     assert not window.drops.hint.isVisible() and not window.drops.outline.isVisible()
     assert grid.active_drag is None and not window._busy
@@ -203,6 +206,11 @@ def test_real_grid_gesture_keeps_multiple_items_and_expires_token(
 
     def run(drag: QDrag, actions: Qt.DropAction) -> Qt.DropAction:
         mime = drag.mimeData()
+        copies = [Path(url.toLocalFile()) for url in mime.urls()]
+        assert {p.name for p in copies} == {"purple.png", "teal.png"}
+        for path in copies:
+            assert not path.is_relative_to(window.model.library.root)
+            assert path.read_bytes() == (window.model.library.root.parent / path.name).read_bytes()
         target = args(first_row(window), mime)
         window.dragEnterEvent(Enter(*target))
         label = window.drops.hint.text()
@@ -214,10 +222,11 @@ def test_real_grid_gesture_keeps_multiple_items_and_expires_token(
     monkeypatch.setattr(QDrag, "exec", run)
     QTest.mousePress(grid.viewport(), left, pos=first)
     QTest.mouseMove(grid.viewport(), first + QPoint(35, 20))
+    wait_for(lambda: bool(captured))
     QTest.mouseRelease(grid.viewport(), left, pos=first + QPoint(35, 20))
     (actions, label, formats, token, accepted), = captured
     assert accepted and actions == Qt.DropAction.CopyAction and label == "移动到 00 光影"
-    assert formats == [ASSET_MIME] and len(token) == 16
+    assert set(formats) == {ASSET_MIME, "text/uri-list"} and len(token) == 16
     assert window._selected_ids() == ids and grid.active_drag is None
     assert delivered == [(window.folders.folders[0].id, ids)]
     expired = QMimeData()
@@ -237,3 +246,21 @@ def test_model_reset_cancels_drag_without_retargeting(window: MainWindow, tmp_pa
     stale = QDropEvent(*args(point, mime))
     window.dropEvent(stale)
     assert not stale.isAccepted() and not window._busy
+
+
+def test_export_copies_keep_library_intact_and_disambiguate_names(window: MainWindow) -> None:
+    library = window.model.library
+    ids = tuple(window.model.asset(i).id for i in range(2))
+    service = AssetService(library)
+    for uid in ids:
+        service.rename(uid, "日落.png")
+    originals = service.original_paths(ids)
+    files = DragFiles.prepare(library, ids)
+    with files.directory:
+        assert [p.name for p in files.paths] == ["日落.png", "日落 (2).png"]
+        files.paths[0].write_bytes(b"external edit")
+        assert service.original_paths(ids) == originals
+    assert not any(p.exists() for p in files.paths)
+    originals[1].write_bytes(b"corrupt")
+    with pytest.raises(LibraryError, match="原图内容"):
+        DragFiles.prepare(library, ids)

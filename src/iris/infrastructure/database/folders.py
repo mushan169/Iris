@@ -31,7 +31,7 @@ def unlink_origin(db: sqlite3.Connection, source_id: UUID, asset_id: UUID) -> No
         "DELETE FROM asset_folders WHERE folder_id = ? AND asset_id = ?",
         (str(source_id), str(asset_id)),
     ).rowcount:
-        raise LibraryError("素材已不在原文件夹中，已取消本次移动。")
+        raise LibraryError("有素材未直接归入原文件夹，已取消移动。请从所属文件夹移动。")
 
 
 def link_asset(db: sqlite3.Connection, folder_id: UUID, asset_id: UUID) -> int:
@@ -50,10 +50,21 @@ def link_asset(db: sqlite3.Connection, folder_id: UUID, asset_id: UUID) -> int:
 class SQLiteFolderRepository(LibraryRepository):
     def list_folders(self) -> tuple[Folder, ...]:
         with self._connect() as db:
+            # Walk upwards once per populated folder, not once per asset.
+            # UNION also stops a damaged cycle before the tree check below.
             rows = db.execute("""
-                SELECT f.id, f.parent_id, f.name, count(a.id) AS asset_count
+                WITH RECURSIVE branches(ancestor, descendant) AS (
+                    SELECT DISTINCT folder_id, folder_id FROM asset_folders
+                    UNION
+                    SELECT p.parent_id, b.descendant FROM branches b JOIN folders p ON p.id = b.ancestor
+                    WHERE p.parent_id IS NOT NULL
+                )
+                SELECT f.id, f.parent_id, f.name,
+                       count(a.id) FILTER (WHERE b.descendant = f.id) AS asset_count,
+                       count(DISTINCT a.id) AS subtree_count
                 FROM folders f
-                LEFT JOIN asset_folders af ON af.folder_id = f.id
+                LEFT JOIN branches b ON b.ancestor = f.id
+                LEFT JOIN asset_folders af ON af.folder_id = b.descendant
                 LEFT JOIN assets a ON a.id = af.asset_id AND a.imported_at IS NOT NULL
                     AND a.deleted_at IS NULL
                 GROUP BY f.id
@@ -62,7 +73,9 @@ class SQLiteFolderRepository(LibraryRepository):
             children: dict[UUID | None, list[Folder]] = defaultdict(list)
             for row in rows:
                 parent = UUID(row["parent_id"]) if row["parent_id"] is not None else None
-                folder = Folder(UUID(row["id"]), parent, row["name"], row["asset_count"])
+                folder = Folder(
+                    UUID(row["id"]), parent, row["name"], row["asset_count"], row["subtree_count"],
+                )
                 children[parent].append(folder)
 
         # Walk iteratively so deep trees don't depend on the Python recursion limit.

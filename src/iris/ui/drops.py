@@ -10,7 +10,10 @@ from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDro
 from PySide6.QtWidgets import QLabel, QWidget
 
 from iris.domain.folders import Folder
-from iris.domain.library import Library
+from iris.domain.library import Library, LibraryError
+from iris.ui.browser_drop import (
+    BrowserLinkDialog, clip_text_format, extension_text, is_web_drop, snapshot, snapshot_clip,
+)
 from iris.ui.grid import ASSET_MIME
 
 if TYPE_CHECKING:
@@ -83,7 +86,8 @@ class DropController(QObject):
 
     def _valid(self, event: QDropEvent) -> bool:
         window = self.window
-        if (window._busy or not self._library or self._library is not window.model.library
+        if (window._busy or window.folders.resources.isChecked()
+                or not self._library or self._library is not window.model.library
                 or not event.possibleActions() & Qt.DropAction.CopyAction):
             return False
         mime = event.mimeData()
@@ -93,13 +97,17 @@ class DropController(QObject):
                 event.source() is window.grid and drag is not None and not window.model.trashed
                 and drag.library is self._library and mime.data(ASSET_MIME) == drag.token
             )
-        return event.source() is None and not mime.hasFormat(ASSET_MIME) and mime.hasUrls()
+        return (event.source() is None and not mime.hasFormat(ASSET_MIME)
+                and (mime.hasUrls() or bool(clip_text_format(mime)) or is_web_drop(mime)))
 
     def enter(self, event: QDragEnterEvent) -> None:
         self.clear()
         self._library = self.window.model.library
         self._internal = event.mimeData().hasFormat(ASSET_MIME)
-        if not self._valid(event) or (not self._internal and not local_paths(event)):
+        if not self._valid(event) or (
+            not self._internal and not local_paths(event) and not is_web_drop(event.mimeData())
+            and extension_text(event.mimeData()) is None
+        ):
             self.clear()
             event.ignore()
             return
@@ -141,9 +149,36 @@ class DropController(QObject):
                 self.window.move_assets(target.folder.id, drag.ids)
         else:
             paths = local_paths(event)
-            if not paths:
+            folder_id = target.folder.id if target.folder else None
+            mime = event.mimeData()
+            clip = extension_text(mime)
+            if clip is not None:
+                if paths or (mime.hasUrls() and not is_web_drop(mime)):
+                    self.window._notice("请单独拖入一张扩展图片。")
+                    return
+                try:
+                    source = snapshot_clip(*clip)
+                except LibraryError as exc:
+                    self.window._notice(str(exc))
+                    return
+                self.window.import_web_image(source, None, folder_id)
+            elif paths and (len(paths) != 1 or not mime.hasHtml() or paths[0].suffix.lower() == ".irisclip"):
+                self.window.import_paths(paths, folder_id=folder_id)
+            elif paths or is_web_drop(mime):
+                try:
+                    image, payload = snapshot(mime, paths[0] if paths else None)
+                except LibraryError as exc:
+                    self.window._notice(str(exc))
+                    return
+                if payload is None and not image.inline:
+                    name = target.folder.name if target.folder else "全部素材"
+                    BrowserLinkDialog(self.window, image, folder_id, name).open()
+                elif paths and not image.credit.source_url:
+                    self.window.import_paths(paths, folder_id=folder_id)
+                else:
+                    self.window.import_web_image(image, payload, folder_id)
+            else:
                 return
-            self.window.import_paths(paths, folder_id=target.folder.id if target.folder else None)
         event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
 

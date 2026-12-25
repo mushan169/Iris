@@ -5,11 +5,13 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QLabel, QProxyStyle, QPushButton, QSlider, QStyle,
+    QStyleHintReturn, QStyleOption, QVBoxLayout, QWidget,
 )
 
 from iris.ui.controls import button
 from iris.ui.style import icon
+from iris.ui.theme import themed_style, ui_color
 
 if TYPE_CHECKING:
     from iris.ui.boards import BoardDialog
@@ -42,7 +44,7 @@ def _window_icon(name: str) -> QIcon:
     with QPainter(pixmap) as p:
         p.scale(4, 4)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor("#dcdeea"), 1.35, Qt.PenStyle.SolidLine,
+        p.setPen(QPen(ui_color("#dcdeea"), 1.35, Qt.PenStyle.SolidLine,
                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         if name == "pin":
             p.translate(9, 9)
@@ -116,6 +118,18 @@ class _Grip(QWidget):
         self._origin = None
 
 
+class _OpacityStyle(QProxyStyle):
+    """Let Qt start a continuous drag anywhere along this slider's track."""
+
+    def styleHint(
+        self, hint: QStyle.StyleHint, option: QStyleOption | None = None,
+        widget: QWidget | None = None, returnData: QStyleHintReturn | None = None,
+    ) -> int:
+        if hint == QStyle.StyleHint.SH_Slider_AbsoluteSetButtons:
+            return Qt.MouseButton.LeftButton.value
+        return super().styleHint(hint, option, widget, returnData)
+
+
 class BoardBar(QWidget):
     """The bar floats above all panels, leaving the viewport unchanged."""
 
@@ -124,7 +138,7 @@ class BoardBar(QWidget):
         self.dialog = dialog
         self.setObjectName("boardBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setStyleSheet(_STYLE)
+        themed_style(self, _STYLE)
         self.setFixedHeight(40)
         self.hide()
         row = QHBoxLayout(self)
@@ -136,10 +150,16 @@ class BoardBar(QWidget):
         self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setMinimumWidth(0)
         self.title.setMargin(4)
+        self.opacity_label = QLabel()
+        self.opacity_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.opacity = QSlider(Qt.Orientation.Horizontal)
+        opacity_style = _OpacityStyle()
+        opacity_style.setParent(self.opacity)
+        self.opacity.setStyle(opacity_style)
         self.opacity.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.opacity.setAccessibleName("窗口不透明度")
-        self.opacity.setFixedWidth(100)
+        self.opacity.setAccessibleName("软件不透明度")
+        self.opacity.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.opacity.setFixedHeight(26)
         self.opacity.setRange(20, 100)
         self.opacity.valueChanged.connect(self._change_opacity)
         self.opacity.setValue(100)
@@ -155,6 +175,8 @@ class BoardBar(QWidget):
         self.close_button.clicked.connect(dialog.reject)
         row.addWidget(self.menu)
         row.addWidget(self.title, 1)
+        row.addWidget(self.opacity_label)
+        row.addSpacing(6)
         row.addWidget(self.opacity)
         row.addSpacing(6)
         for control in (self.pin, self.minimize, self.maximize, self.close_button):
@@ -177,6 +199,12 @@ class BoardBar(QWidget):
         dialog.installEventFilter(self)
         dialog.windowTitleChanged.connect(self._update_title)
 
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange and hasattr(self, "maximize"):
+            self.pin.setIcon(_window_icon("pin"))
+            self._layout()
+
     def _hide_idle(self) -> None:
         if self.opacity.isSliderDown() or self._move_start is not None:
             self._hide.start()
@@ -185,7 +213,13 @@ class BoardBar(QWidget):
 
     def _change_opacity(self, value: int) -> None:
         self.dialog.setWindowOpacity(value / 100)
-        self.opacity.setToolTip(f"窗口不透明度  {value}%")
+        self.opacity_label.setText(self._opacity_text(value))
+        hint = f"软件不透明度  {value}%"
+        self.opacity.setToolTip(hint)
+        self.opacity_label.setToolTip(hint)
+
+    def _opacity_text(self, value: int) -> str:
+        return f"不透明度  {value}%" if self.width() >= 460 else f"{value}%"
 
     def _toggle_maximized(self) -> None:
         if self.dialog.isFullScreen():
@@ -196,7 +230,7 @@ class BoardBar(QWidget):
             self.dialog.showMaximized()
 
     def _update_title(self) -> None:
-        space = self.width() - self.opacity.width() - 212
+        space = self.width() - self.opacity.width() - self.opacity_label.width() - 220
         name = self.dialog.windowTitle().removesuffix("  ·  绘画参考板")
         self.title.setText(self.fontMetrics().elidedText(
             name, Qt.TextElideMode.ElideRight, space,
@@ -204,7 +238,11 @@ class BoardBar(QWidget):
 
     def _layout(self) -> None:
         self.resize(self.dialog.width(), self.height())
-        self.opacity.setFixedWidth(min(108, max(60, self.width() // 5)))
+        self.opacity.setFixedWidth(min(120, max(60, self.width() // 5)))
+        self.opacity_label.setText(self._opacity_text(self.opacity.value()))
+        # The label has room for three digits so dragging never shifts the track.
+        metrics = self.opacity_label.fontMetrics()
+        self.opacity_label.setFixedWidth(metrics.horizontalAdvance(self._opacity_text(100)) + 2)
         self._update_title()
         big = self.dialog.isMaximized() or self.dialog.isFullScreen()
         self.maximize.setIcon(_window_icon("restore" if big else "maximize"))
@@ -259,7 +297,7 @@ class EmptyGuide(QWidget):
         self.art.setPixmap(self._artwork())
         self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label = QLabel("从素材网格或资源管理器拖入图片")
-        label.setStyleSheet("color: #b4b5c2; font-size: 14px;")
+        themed_style(label, "color: #b4b5c2; font-size: 14px;")
         self.browse = button(" 浏览…", "folder", "primary")
         self.browse.setAccessibleName("浏览本地图片")
         self.browse.setFixedSize(114, 36)

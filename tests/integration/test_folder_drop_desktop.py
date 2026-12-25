@@ -125,7 +125,8 @@ def test_drop_directory_and_duplicate_then_repeat_on_filtered_grid(
     wait_for(lambda: not window._busy and window.model.folder_id == light.id and window.model.rowCount() == 2)
     assert window.folders.folder_id == light.id
     assert not window.search.query().active and not window.model.ranked and window.ai.source is None
-    assert tree.items[scenes.id].text(1) == "0" and tree.items[composition.id].text(1) == "1"
+    assert tree.items[scenes.id].text(1) == "2" and tree.items[composition.id].text(1) == "1"
+    assert AssetService(library).list_assets(folder_id=scenes.id).total == 0
     assert tree.items[light.id].text(1) == "2"
     assert "新导入 1" in window.footer.message.text() and "复用 1" in window.footer.message.text()
     window.search.text.setText("原图")
@@ -276,7 +277,7 @@ def test_grid_ctrl_drag_adds_then_plain_drag_moves_multi_selection(
     modifier = Qt.KeyboardModifier.ControlModifier
     for target in (light, light, color):
         grid.startDrag(Qt.DropAction.CopyAction)
-        wait_for(lambda: not window._busy and tree.items[target.id].text(1) == "2")
+        wait_for(lambda: grid._preparing is None and not window._busy and tree.items[target.id].text(1) == "2")
         assert window.model.folder_id == origin.id and set(window._selected_ids()) == selected
         assert grid.verticalScrollBar().value() == offset
         assert {asset.id for asset in AssetService(library).list_assets(folder_id=target.id).items} == selected
@@ -523,3 +524,89 @@ def test_close_window_during_duplicate_prompt(
     wait_for(lambda: not window.isVisible())
     assert not window.tasks.pool.activeThreadCount()
     assert AssetService(library).list_assets().total == 1
+
+
+def drop_web(window: MainWindow, target: UUID, mime: QMimeData) -> None:
+    args = (QPointF(row_point(window, target)), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier)
+    enter, drop = QDragEnterEvent(*args), QDropEvent(*args)
+    QApplication.sendEvent(window, enter)
+    assert enter.isAccepted()
+    QApplication.sendEvent(window, drop)
+    assert drop.isAccepted() and drop.dropAction() == Qt.DropAction.CopyAction
+
+
+@pytest.mark.parametrize("mode", ["encoded", "pixels", "file", "html"])
+def test_browser_drop_keeps_post_image_and_caption(
+    window: MainWindow, library: Library, tmp_path: Path, mode: str,
+) -> None:
+    import base64
+
+    from PySide6.QtGui import QImage
+
+    folder = FolderService(library).create("画师作品")
+    post = "https://x.com/iris_artist/status/123/photo/1"
+    direct = "https://pbs.twimg.com/media/image?format=png&name=large"
+    source = picture(tmp_path / "原图.png", "orchid")
+    data = source.read_bytes()
+    open_library(window, library)
+    mime = QMimeData()
+    if mode == "encoded":
+        mime.setUrls([QUrl(direct)])
+        mime.setData("image/png", data)
+    elif mode == "pixels":
+        mime.setImageData(QImage.fromData(data))
+    elif mode == "file":
+        mime.setUrls([QUrl.fromLocalFile(str(source))])
+    else:
+        direct = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    mime.setHtml(f'<a href="{post}"><img src="{direct}" alt="海岸 &amp; 风"></a>')
+    drop_web(window, folder.id, mime)
+    wait_for(lambda: not window._busy and window.model.folder_id == folder.id and window.model.rowCount() == 1)
+    asset = window.model.asset(0)
+    assert "已保存来源" in window.footer.message.text()
+    assert (asset.image.width, asset.image.height) == (36, 32)
+    if mode != "pixels":
+        assert (library.root / asset.image.relative_path).read_bytes() == data
+    info = MetadataService(library).summary(asset.id)
+    assert info.source_url == post and "海岸 & 风" in info.note
+    if mode != "html":
+        assert direct in info.note
+    else:
+        assert "base64" not in info.note
+    assert source.read_bytes() == data
+
+
+def test_browser_link_only_preserves_folder_and_requires_a_local_image(
+    window: MainWindow, library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PySide6.QtWidgets import QFileDialog
+
+    from iris.ui.browser_drop import BrowserLinkDialog
+
+    folder = FolderService(library).create("画师作品")
+    source = picture(tmp_path / "夜景.png", "navy")
+    open_library(window, library)
+    page = "https://www.pixiv.net/artworks/1234"
+    direct = "https://i.pximg.net/img-original/test.png"
+    mime = QMimeData()
+    mime.setUrls([QUrl(direct)])
+    mime.setData('application/x-qt-windows-mime;value="HTML Format"', f"Version:1.0\r\nSourceURL:{page}\r\n".encode())
+    mime.setHtml(f'<img src="{direct}">')
+    drop_web(window, folder.id, mime)
+    dialog = window.findChild(BrowserLinkDialog)
+    assert dialog and dialog.isVisible() and dialog.source.text() == page
+    dialog.reject()
+    wait_for(lambda: window.findChild(BrowserLinkDialog) is None)
+    assert AssetService(library).list_assets().total == 0
+    drop_web(window, folder.id, mime)
+    dialog = window.findChild(BrowserLinkDialog)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(source), ""))
+    dialog.source.setText("file:///C:/unsafe.png")
+    dialog.choose.click()
+    assert dialog.error.isVisible() and not window._busy
+    dialog.source.setText(page)
+    dialog.choose.click()
+    wait_for(lambda: not window._busy and window.model.folder_id == folder.id and window.model.rowCount() == 1)
+    info = MetadataService(library).summary(window.model.asset(0).id)
+    assert info.source_url == page and direct in info.note

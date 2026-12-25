@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Iris · 网页拖放演示</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;color:#f6f5ff;background:#15161c;font:15px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif}
+    main{max-width:1080px;margin:0 auto;padding:clamp(22px,6vh,74px) 5vw}
+    header{display:flex;align-items:center;gap:12px;font-size:18px;font-weight:600}
+    header span{font-size:12px;background:#353047;color:#d6caff;border-radius:5px;padding:3px 9px}
+    h1{font-size:clamp(25px,3vw,39px);letter-spacing:-.6px;margin:36px 0 3px}
+    p{margin:0;color:#b1b2c1}
+    .demo{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(200px,1fr);gap:5%;align-items:center;margin:34px 0}
+    figure{margin:0}
+    figure img{display:block;width:100%;border-radius:13px;cursor:grab;box-shadow:0 6px 22px #080a162b}
+    figure img:active{cursor:grabbing}
+    figcaption{color:#b4b3c8;margin-top:9px;font-size:13px}
+    aside{align-self:start;border-top:1px solid #42434e;padding:20px 0}
+    h2{font-size:15px;font-weight:500;color:#c1b0ff;margin:0 0 10px}
+    button{color:#e1dbfa;background:#302d40;border:1px solid #4c4562;border-radius:7px;font:inherit;font-size:14px;padding:6px 14px;margin-top:16px;cursor:pointer}
+    button:hover{background:#413a59}
+    label{display:flex;align-items:center;gap:7px;margin-top:16px;font-size:13px;color:#ccc6db;cursor:pointer}
+    input{margin:0;accent-color:#bba5fc}
+    figure img[draggable=false]{user-select:none;-webkit-user-drag:none}
+    output{display:block;font-size:19px;font-weight:600;margin-bottom:14px;overflow-wrap:anywhere}
+    aside p,footer{font-size:13px;color:#9c9cab}
+    footer{border-top:1px solid #30313b;padding:16px 0}
+    @media(max-width:670px){.demo{grid-template-columns:1fr;gap:18px} h1{margin-top:20px}}
+  </style>
+</head>
+<body>
+<main>
+  <header><img src="../../extensions/iris-chrome/iris48.png" alt="" width="30" height="30" draggable="false"> Iris <span>离线演示</span></header>
+  <h1>按住插画，拖到文件夹</h1>
+  <p>开始拖动时，右下角会出现收藏面板。把图片移到目标文件夹上再松开。</p>
+  <div class="demo">
+    <figure>
+      <img src="iris-demo.png" draggable="true" alt="潮汐，黄昏的山与湖">
+      <figcaption>潮汐　·　Iris 示例插画　 /　800 × 510</figcaption>
+    </figure>
+    <aside>
+      <h2>模拟收藏位置</h2>
+      <output aria-live="polite">等待拖入</output>
+      <p>拖到左边可放进全部素材。拖到底部的「新建或选择文件夹」可搜索或建一个演示文件夹。按 Esc 取消。</p>
+      <button type="button">预览拖放面板</button>
+      <label><input type="checkbox">模拟网页禁用原生拖动</label>
+    </aside>
+  </div>
+  <footer>此页面使用示例目录，仅在页面内演示拖放，不连接或修改你的素材库。刷新可重置。</footer>
+</main>
+<script>
+  const folders = ['风景','海岸','群山','人物','像素','色彩研究','构图','光影','待整理'].map((name,i) =>
+    ({name,id:String(i),parentId:i===1||i===2?'0':null}));
+  const output = document.querySelector('output');
+  const suppressed = document.querySelector('input');
+  suppressed.onchange = () => {
+    document.querySelector('figure img').draggable = !suppressed.checked;
+    output.textContent = '等待拖入';
+  };
+  window.irisPreview = {
+    id:'demo', onMessage:{addListener(){}},
+    async sendMessage(request) {
+      if (request.type==='iris.begin') {
+        if (request.src) output.textContent = '已识别图片，请选择位置';
+        return {value:{nonce:'demo',libraryName:'示例素材库',folders}};
+      }
+      if (request.type==='iris.cancel') {
+        output.textContent = '已取消，未收藏';
+        return {value:{}};
+      }
+      if (request.type!=='iris.drop') throw new Error('未知操作');
+      let folder = folders.find(f=>f.id===request.folderId);
+      if (request.createName) {
+        folder={id:String(folders.length),parentId:null,name:request.createName};
+        folders.push(folder);
+      }
+      const prefix=folder?.parentId ? '风景 / ' : '';
+      output.textContent=prefix+(folder?.name||'全部素材');
+      return {value:{status:'imported',message:'演示完成，未写入素材库。'}};
+    },
+  };
+</script>
+<script src="../../extensions/iris-chrome/overlay.js"></script>
+<script>document.querySelector('button').onclick = () => window.irisPreview.show();</script>
+</body>
+</html>

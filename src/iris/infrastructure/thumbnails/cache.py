@@ -36,6 +36,15 @@ class Raster:
     rgba: bytes
 
 
+def render_region(crop: Image.Image, size: ThumbnailSize) -> Raster:
+    """Resize an owned upright RGBA crop without using the whole-image cache key."""
+    if size not in _EDGES:
+        raise ValueError("无效的缩略图尺寸。")
+    edge = _EDGES[size]
+    crop.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    return Raster(crop.width, crop.height, crop.tobytes())
+
+
 def _cached(path: Path, digest: str, edge: int) -> Image.Image | None:
     if not os.path.lexists(path):
         return None

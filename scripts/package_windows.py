@@ -5,10 +5,12 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 from importlib import metadata, util
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -20,6 +22,10 @@ WHEELS = (
 )
 CONDA_RUNTIMES = (
     "bzip2", "libexpat", "libffi", "libzlib", "openssl", "sqlite", "ucrt", "vc14_runtime", "xz",
+)
+GUIDE_IMAGES = (
+    "r22-inspector.png", "r22-pick.png", "r22-manager.png", "r22-aco.png",
+    "r16-transform.png", "m6-v13-upgrade.png", "m6-v13-create.png", "m6-v13-restore.png",
 )
 
 
@@ -97,13 +103,50 @@ def check_bundle(folder: Path) -> None:
             raise RuntimeError(f"Unexpected file in bundle: {relative}")
 
 
+def _guide_file(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise RuntimeError(f"Missing or unsafe guide file: {path.name}")
+    return path.read_bytes()
+
+
 def include_guide(bundle: Path) -> None:
-    """Include only the offline user guide and the synthetic examples it references."""
-    shutil.copyfile(ROOT / "docs/guide.md", bundle / "guide.md")
-    images = bundle / "benchmarks"
-    images.mkdir()
-    for name in ("m6-after.png", "m6-create.png", "m6-restore.png"):
-        shutil.copyfile(ROOT / "docs/benchmarks" / name, images / name)
+    """Ship a self-contained manual. Only standalone, reviewed images may be linked."""
+    from PIL import Image
+
+    from iris import __version__
+
+    docs = ROOT / "docs"
+    images = docs / "benchmarks"
+    for folder in (docs, images):
+        if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+            raise RuntimeError(f"Missing or unsafe guide directory: {folder.name}")
+    manual = _guide_file(docs / "guide-current.md")
+    lines = manual.decode("utf-8").splitlines()
+    if not lines or lines[0] != f"# Iris 使用手册 · Windows {__version__}":
+        raise RuntimeError(f"Offline guide must match Iris {__version__}")
+    referenced = set()
+    for number, line in enumerate(lines, 1):
+        if match := re.fullmatch(r"!\[[^\[\]<>]+\]\(benchmarks/([a-z0-9-]+\.png)\)", line):
+            referenced.add(match[1])
+        elif re.search(r"[\[\]<>]|://", line):
+            raise RuntimeError(f"Unsupported offline guide link on line {number}")
+    if difference := referenced.symmetric_difference(GUIDE_IMAGES):
+        raise RuntimeError(f"Unexpected or unreferenced guide images: {sorted(difference)}")
+
+    # All paths come from the reviewed list, never from a Markdown destination.
+    files = {name: _guide_file(images / name) for name in GUIDE_IMAGES}
+    for name, content in files.items():
+        try:
+            with Image.open(BytesIO(content), formats=("PNG",)) as image:
+                image.verify()
+        except (OSError, SyntaxError) as error:
+            raise RuntimeError(f"Invalid guide image: {name}") from error
+    (bundle / "benchmarks").mkdir()
+    with (bundle / "guide.md").open("xb") as stream:
+        stream.write(manual)
+    for name, content in files.items():
+        with (bundle / "benchmarks" / name).open("xb") as stream:
+            stream.write(content)
 
 
 def build(destination: Path) -> Path:

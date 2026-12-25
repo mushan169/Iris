@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,7 @@ from iris.infrastructure.database.library import SCHEMA_VERSION, transaction
 from iris.infrastructure.storage.library import LibraryBusyError, encoding_access, import_access
 from iris.services import (
     AssetQuery, AssetService, BackupCancelled, BackupProgress, BackupService, Board, BoardItem,
-    BoardService, FolderService, ImageService, ImportService, LibraryService, MetadataPatch,
+    BoardService, FolderService, ImageRegion, ImageService, ImportService, LibraryService, MetadataPatch,
     MetadataService, SmartFolderService, TrashService,
 )
 
@@ -61,6 +62,7 @@ def test_round_trip_keeps_trash_annotations_boards_and_rebuilds_cache(
     rule = SmartFolderService(library).create("高分", AssetQuery(rating=4), folder_id=folder.id)
     board = BoardService(library).save(Board(uuid4(), "构图", 0, (
         BoardItem(uuid4(), second.id, 4, -2, 1, 30, 0, stretch_x=-1.5, stretch_y=0.75),
+        BoardItem(uuid4(), second.id, 10, 20, 2, -30, 1, region=ImageRegion(7, 10, 50, 36)),
     )))
     thumb = ImageService(library).thumbnail(first.id)
     TrashService(library).move_to_trash([second.id])
@@ -97,19 +99,30 @@ def test_round_trip_keeps_trash_annotations_boards_and_rebuilds_cache(
         assert (copy.root / asset.image.relative_path).read_bytes() == (tmp_path / asset.image.name).read_bytes()
 
 
-def test_restore_v11_board_keeps_original_layout_and_snapshot(library: Library, tmp_path: Path) -> None:
+def _remove_personal_palettes(db: sqlite3.Connection) -> None:
+    db.execute("DROP TABLE saved_swatches")
+    db.execute("DROP TABLE saved_palettes")
+    db.execute("DROP TABLE palette_groups")
+
+
+@pytest.mark.parametrize("version", [11, 12, 13])
+def test_restore_board_keeps_original_layout_and_snapshot(library: Library, tmp_path: Path, version: int) -> None:
     service = BackupService()
     asset = AssetService(library).list_assets().items[0]
     item = BoardItem(uuid4(), asset.id, 4, -2, 2.75, 30, 0)
     board = BoardService(library).save(Board(uuid4(), "构图", 0, (item,)))
-    backup = service.create(library, tmp_path / "v11").root
+    backup = service.create(library, tmp_path / f"v{version}").root
     with transaction(backup / "snapshot.db", write=True) as db:
-        db.execute("ALTER TABLE board_items DROP COLUMN stretch_x")
-        db.execute("ALTER TABLE board_items DROP COLUMN stretch_y")
-        db.execute("PRAGMA user_version = 11")
-    _reindex(backup, schema_version=11)
+        db.execute("DROP TABLE board_regions")
+        if version < 13:
+            _remove_personal_palettes(db)
+        if version == 11:
+            db.execute("ALTER TABLE board_items DROP COLUMN stretch_x")
+            db.execute("ALTER TABLE board_items DROP COLUMN stretch_y")
+        db.execute(f"PRAGMA user_version = {version}")
+    _reindex(backup, schema_version=version)
     before = _hashes(backup)
-    assert service.verify(backup).schema_version == 11
+    assert service.verify(backup).schema_version == version
     result = service.restore(backup, tmp_path / "升级副本")
     assert result.schema_version == SCHEMA_VERSION
     assert _hashes(backup) == before
@@ -123,6 +136,8 @@ def test_empty_library_and_older_schema_upgrade_copy_only(library: Library, tmp_
     assert service.restore(tmp_path / "zero", tmp_path / "clean").count == 0
     backup = service.create(library, tmp_path / "legacy").root
     with transaction(backup / "snapshot.db", write=True) as db:
+        db.execute("DROP TABLE board_regions")
+        _remove_personal_palettes(db)
         db.execute("DROP TABLE import_targets")
         db.execute("DROP TABLE board_items")
         db.execute("DROP TABLE boards")
@@ -155,14 +170,17 @@ def test_empty_library_and_older_schema_upgrade_copy_only(library: Library, tmp_
 
 @pytest.mark.parametrize("damage", [
     "original", "missing", "unknown", "snapshot", "identity", "version", "path", "log", "pending",
-    "journal", "duplicate", "manifest", "linked", "foreign", "purge", "time", "completed",
+    "journal", "duplicate", "manifest", "linked", "foreign", "purge", "time", "completed", "region",
 ])
 def test_reject_corruption_even_with_recomputed_digest(
     library: Library, tmp_path: Path, damage: str,
 ) -> None:
     service = BackupService()
-    backup = service.create(library, tmp_path / "backup").root
     asset = AssetService(library).list_assets().items[0]
+    if damage == "region":
+        item = BoardItem(uuid4(), asset.id, 0, 0, 1, 0, 0, region=ImageRegion(0, 0, 50, 36))
+        BoardService(library).save(Board(uuid4(), "局部", 0, (item,)))
+    backup = service.create(library, tmp_path / "backup").root
     file = backup / asset.image.relative_path
     index = backup / "backup.json"
     db_path = backup / "snapshot.db"
@@ -201,6 +219,8 @@ def test_reject_corruption_even_with_recomputed_digest(
                 db.execute("UPDATE assets SET created_at = ?", ("损坏",))
             elif damage == "completed":
                 db.execute("DELETE FROM file_operations")
+            elif damage == "region":
+                db.execute("UPDATE board_regions SET right_px = 51")
             elif damage == "purge":
                 db.execute("INSERT INTO purge_operations VALUES (?, ?, ?, ?)",
                            (str(asset.id), asset.image.sha256, "now", "now"))

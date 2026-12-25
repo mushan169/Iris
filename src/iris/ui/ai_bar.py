@@ -14,8 +14,8 @@ from PySide6.QtWidgets import (
 )
 
 from iris.domain.assets import Asset, AssetQuery
-from iris.domain.library import Library
-from iris.services import AssetService, EmbeddingProgress, ImageService, Raster, TagSuggestion
+from iris.domain.library import Library, LibraryError
+from iris.services import AssetService, EmbeddingProgress, ImageService, Raster, RegionQuery, TagSuggestion
 from iris.services.ai import AISession, AISettings, DeviceUnavailableError
 from iris.ui.controls import button
 from iris.ui.search import Choice
@@ -30,12 +30,13 @@ class _Result:
     ranking: tuple[tuple[Asset, float], ...] = ()
     suggestions: tuple[TagSuggestion, ...] = ()
     thumbnail: Raster | None = None
+    region: RegionQuery | None = None
 
 
 def _work(
     session: AISession, library: Library, settings: AISettings, stop: Event,
     report: Callable[[EmbeddingProgress], None], action: str,
-    source: str | UUID | Path | None, query: AssetQuery, folder: UUID | None, limit: int,
+    source: str | UUID | Path | RegionQuery | None, query: AssetQuery, folder: UUID | None, limit: int,
 ) -> _Result | DeviceUnavailableError | None:
     if stop.is_set():
         return None
@@ -55,16 +56,41 @@ def _work(
                 suggestions=tags, thumbnail=image,
             )
         ranking = ()
-        if action == "search" and source is not None:
+        region = source if isinstance(source, RegionQuery) else None
+        if action == "region":
+            # A first request from the viewer may have no prior model or index check.
+            progress = session.status(library, settings)
+            if stop.is_set():
+                return None
+            if not progress.completed:
+                return _Result(progress, session.active_device)
+            # Restore valid controls even if the first on-demand encoding fails.
+            report(progress)
+        if action in ("search", "region") and source is not None:
+            if isinstance(source, str):
+                # Recheck coverage on the model worker, including imports since the bar opened.
+                progress = session.status(library, settings)
+                if stop.is_set():
+                    return None
+                if progress.unindexed or progress.queued:
+                    report(progress)
+                    progress = session.index(
+                        library, settings, retry=False, cancel=stop, on_progress=report,
+                    )
+                if stop.is_set():
+                    return None
+                if not progress.completed:
+                    report(progress)
+                    raise LibraryError("没有可检索的图片，请检查原图或重试索引。")
             hits = session.search(
-                library, settings, source, query=query, folder_id=folder, top_k=limit,
+                library, settings, source, query=query, folder_id=folder, top_k=limit, cancel=stop,
             )
             if stop.is_set():
                 return None
             scores = {hit.asset_id: hit.score for hit in hits}
-            assets = AssetService(library).get_assets(tuple(scores))
+            assets = AssetService(library).get_assets(tuple(scores), color_ranges=query.color_ranges)
             ranking = tuple((asset, scores[asset.id]) for asset in assets)
-        return _Result(session.status(library, settings), session.active_device, ranking)
+        return _Result(session.status(library, settings), session.active_device, ranking, region=region)
     except DeviceUnavailableError as exc:
         # Pass a message without retaining the inference traceback or GPU tensors.
         return DeviceUnavailableError(str(exc))
@@ -73,6 +99,8 @@ def _work(
 class AIBar(QWidget):
     searching = Signal()
     results = Signal(object)
+    region_status = Signal(bool, str)
+    board_requested = Signal(object, object)
     tags_ready = Signal(object, object, object)
     cleared = Signal()
     progress = Signal(object, object)
@@ -94,7 +122,7 @@ class AIBar(QWidget):
         self._counts: EmbeddingProgress | None = None
         self._library: Library | None = None
         self.selected: Asset | None = None
-        self.source: str | Path | UUID | None = None
+        self.source: str | Path | UUID | RegionQuery | None = None
         self._device = ""
 
         box = QVBoxLayout(self)
@@ -124,7 +152,13 @@ class AIBar(QWidget):
         for widget in (self.submit, self.similar, self.suggest, self.file, self.limit, self.clear):
             inputs.addWidget(widget)
 
-        self.model = Choice("检索模型", 142, [("Chinese-CLIP", "chinese"), ("CLIP", "clip")])
+        self.model = Choice("检索模型", 152, [
+            ("Chinese-CLIP", "chinese"), ("CLIP", "clip"), ("Qwen3-VL 2B", "qwen"),
+        ])
+        self.model.setItemData(
+            2, "Qwen3-VL-Embedding-2B · 首次文本搜索会单独建立索引，建议使用 CUDA",
+            Qt.ItemDataRole.ToolTipRole,
+        )
         self.device = Choice("推理设备", 98, [("自动设备", "auto"), ("CPU", "cpu"), ("CUDA", "cuda")])
         self.status = QLabel()
         self.status.setMinimumWidth(0)
@@ -134,6 +168,9 @@ class AIBar(QWidget):
         self.bar.setTextVisible(False)
         self.bar.setFixedSize(78, 5)
         self.bar.hide()
+        self.region_board = button("原选区上板", "board")
+        self.region_board.setAccessibleName("将局部搜图的原选区放入参考板")
+        self.region_board.clicked.connect(self._place_region)
         self.index = QPushButton("更新索引")
         self.index.setToolTip("为全库尚未索引的素材补齐当前模型的向量")
         self.retry = QPushButton("重试")
@@ -141,7 +178,7 @@ class AIBar(QWidget):
         self.cpu = QPushButton("切换 CPU")
         self.cpu.hide()
         self.cancel = QPushButton("取消")
-        for widget in (self.model, self.device, self.status, self.bar, self.cpu,
+        for widget in (self.model, self.device, self.status, self.region_board, self.bar, self.cpu,
                        self.index, self.retry, self.cancel):
             tools.addWidget(widget, 1 if widget is self.status else 0)
         self.submit.clicked.connect(self._by_text)
@@ -173,9 +210,12 @@ class AIBar(QWidget):
     def dismiss(self) -> None:
         self._invalidate()
         self._library = None
+        self._counts = None
+        self._device = ""
         self.source = None
         self.text.clear()
         self.text.setPlaceholderText(self.PROMPT)
+        self._controls()
         self.hide()
         self.tasks.start(None, self._session.close)
 
@@ -202,18 +242,26 @@ class AIBar(QWidget):
         available = not busy and self._counts is not None
         counts = self._counts or EmbeddingProgress()
         ready = available and counts.completed > 0
-        self.submit.setEnabled(ready and bool(self.text.text().strip()))
+        searchable = available and bool(counts.completed or counts.unindexed or counts.queued)
+        self.submit.setEnabled(searchable and bool(self.text.text().strip()))
         self.similar.setEnabled(ready and self.selected is not None)
         self.suggest.setEnabled(available and self.selected is not None)
         self.file.setEnabled(ready)
+        region_search = isinstance(self.source, RegionQuery)
+        self.region_board.setVisible(region_search)
+        self.region_board.setEnabled(region_search and not busy)
         self.clear.setEnabled(self.source is not None or bool(self.text.text()))
         self.index.setEnabled(available and bool(counts.unindexed or counts.queued))
         self.retry.setEnabled(available and bool(counts.failed or counts.cancelled))
         self.retry.setVisible(bool(counts.failed or counts.cancelled))
-        self.cancel.setVisible(self._action in ("search", "index", "retry", "suggest"))
+        self.cancel.setVisible(self._action in ("search", "region", "index", "retry", "suggest"))
         self.cancel.setEnabled(not self._stop.is_set())
-        self.index.setVisible(self._action not in ("index", "retry"))
-        self.bar.setVisible(self._action in ("index", "retry"))
+        indexing = self._action in ("index", "retry") or (
+            self._action == "search" and isinstance(self.source, str)
+            and bool(counts.unindexed or counts.queued or counts.running)
+        )
+        self.index.setVisible(not indexing)
+        self.bar.setVisible(indexing)
         for widget in (self.model, self.device, self.limit):
             widget.setEnabled(self._action not in ("index", "retry"))
 
@@ -241,14 +289,16 @@ class AIBar(QWidget):
                 parts.append(f"{label} {value}")
         if not total:
             parts.append("请先导入图片")
-        elif counts.unindexed and not counts.completed and not self._action:
-            parts.append("检索请先更新索引，单图可直接获取标签建议")
+        elif (counts.unindexed or counts.queued) and not self._action:
+            parts.append("文本搜索会自动补齐索引")
         self._message("   ·   ".join(filter(None, parts)))
 
     def _invalidate(self) -> None:
         self._delay.stop()
         self._stop.set()
         self._stop = Event()
+        if self._action == "region":
+            self.region_status.emit(False, "")
         self._action = ""
 
     def _edited(self) -> None:
@@ -271,15 +321,44 @@ class AIBar(QWidget):
             self._controls()
 
     def _cancel(self) -> None:
-        if self._action == "suggest":
+        if self._action == "region":
+            self.cancel_region()
+        elif self._action == "suggest":
             self.cancel_suggestions()
         elif self._action == "search":
             self._edited()
             self._show_counts("已取消查询")
+            self.refresh()
         else:
             self._stop.set()
             self.cancel.setEnabled(False)
             self._message("正在结束当前图片的处理…")
+
+    def search_region(self, library: Library, request: RegionQuery) -> None:
+        """Keep the current grid and AI source intact until the selection query succeeds."""
+        if self._action == "region":
+            self.cancel_region()
+        elif self._action not in ("", "status"):
+            self.region_status.emit(False, "请先等待当前 AI 任务完成，或返回网格取消任务。")
+        else:
+            # The viewer starts its own preflight, without queuing a second status check.
+            self._library = library
+            self.show()
+            self._start("region", request)
+            self.region_status.emit(True, f"正在用 {self.model.currentText()} 查找与选区相似的图片…")
+
+    def cancel_region(self) -> None:
+        if self._action == "region":
+            self._invalidate()
+            self._show_counts("已取消局部搜图")
+            self._controls()
+            if self._counts is None:
+                self.refresh()
+
+    def _place_region(self) -> None:
+        # The selected result may be unrelated to the crop that started this search.
+        if isinstance(self.source, RegionQuery) and not self._action:
+            self.board_requested.emit(self.source.asset_id, self.source.region)
 
     def _by_text(self) -> None:
         if self.submit.isEnabled():
@@ -319,10 +398,10 @@ class AIBar(QWidget):
         self._edited()
         self._start("retry" if retry else "index")
 
-    def _start(self, action: str) -> None:
+    def _start(self, action: str, region: RegionQuery | None = None) -> None:
         if self._library is None:
             return
-        source = self.source
+        source = region or self.source
         if action == "suggest":
             if self.selected is None:
                 return
@@ -331,7 +410,7 @@ class AIBar(QWidget):
         self._action = action
         self.cpu.hide()
         self._controls()
-        self._message({"status": "正在检查本地模型…", "search": "正在检索…",
+        self._message({"status": "正在检查本地模型…", "search": "正在检索…", "region": "正在局部搜图…",
                        "suggest": "正在计算标签建议…",
                        "retry": "正在重试…", "index": "正在准备索引…"}[action])
         stop = self._stop
@@ -346,7 +425,24 @@ class AIBar(QWidget):
         if stop is self._stop:
             self._counts = counts
             if not stop.is_set():
-                self._show_counts("正在编码")
+                self._controls()
+                prefix = {"region": "正在局部搜图", "search": "自动补齐索引后搜索"}.get(self._action)
+                self._show_counts(prefix or "正在编码")
+
+    def _region_results(self, result: _Result) -> None:
+        if result.region is None:
+            self.region_status.emit(False, "当前模型还没有索引，请返回网格，在「AI 搜图」中更新索引或重试。")
+            return
+        self.region_status.emit(False, "")
+        self.source = result.region
+        box = result.region.region
+        name = self.selected.image.name if self.selected else ""
+        self.text.clear()
+        size = f"{box.right - box.left} × {box.bottom - box.top}"
+        self.text.setPlaceholderText(f"局部搜图  ·  {size}  ·  {name}")
+        self.region_board.setToolTip(f"将「{name}」的 {size} 像素选区放入参考板")
+        self.searching.emit()
+        self.results.emit(result.ranking)
 
     @Slot(object, object, str)
     def _finished(self, stop: Event, result: object, error: str) -> None:
@@ -357,7 +453,9 @@ class AIBar(QWidget):
             self._counts = result.progress
             self._device = result.device
             self._show_counts("已停止" if stop.is_set() else "")
-            if action == "search":
+            if action == "region":
+                self._region_results(result)
+            elif action == "search":
                 self.results.emit(result.ranking)
             elif action == "suggest" and self.selected is not None:
                 if result.thumbnail is not None and result.suggestions:
@@ -372,5 +470,8 @@ class AIBar(QWidget):
             if isinstance(result, DeviceUnavailableError):
                 self.cpu.show()
                 error = str(result)
-            self._message(error or "AI 任务未完成，请重试。", error=True)
+            error = error or "AI 任务未完成，请重试。"
+            self._message(error, error=True)
+            if action == "region":
+                self.region_status.emit(False, error)
         self._controls()

@@ -107,7 +107,8 @@ def test_picker_index_during_empty_results_and_reset(
     window.search.palette_button.click()
     wait_for(bar.index.isEnabled)
     monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor())
-    bar.pick.click()
+    window.search.picker.more.click()
+    assert not window.search.picker.isVisible()
     assert not model.query.active
     monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor("#0000ff"))
     bar.pick.click()
@@ -117,11 +118,11 @@ def test_picker_index_during_empty_results_and_reset(
     wait_for(lambda: not window._busy and model.rowCount() == 1)
     assert model.asset(0).image.name == "红.png"
     assert model.query.color == ColorFilter("#0000FF")
-    window.search.palette_button.click()
+    bar.clear.click()
     wait_for(lambda: not model.query.active and model.rowCount() == 3)
     window.search.palette_button.click()
     wait_for(bar.pick.isEnabled)
-    bar.pick.click()
+    window.search.picker.more.click()
     wait_for(lambda: model.rowCount() == 1)
     window.search.focus_search()
     QTest.keyClick(window.search.text, Qt.Key.Key_Escape)

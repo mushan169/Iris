@@ -38,6 +38,11 @@ def _credit(value: object, *, url_only: bool = False) -> str | None:
     return value
 
 
+def source_web_url(value: str) -> str | None:
+    """Apply the same explicit HTTP(S) rules to saved and embedded credits."""
+    return _credit(value, url_only=True)
+
+
 class _XmpTree(ElementTree.TreeBuilder):
     def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
         raise ElementTree.ParseError("XMP cannot declare a DTD")

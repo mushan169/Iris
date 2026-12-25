@@ -501,6 +501,7 @@ def test_open_empty_then_drag_from_grid_without_moving_assets(
     grid.setCurrentIndex(browser.model.index(0))
     assert board.selected == ids[:1]
     grid.startDrag(Qt.DropAction.CopyAction)
+    wait_for(lambda: bool(delivered))
     assert delivered == [True]
     wait_for(lambda: loaded(board))
     first, = canvas.ordered()
@@ -508,7 +509,7 @@ def test_open_empty_then_drag_from_grid_without_moving_assets(
     assert first.item.asset_id == ids[0] and canvas.transform() == zoom
     grid.selectAll()
     grid.startDrag(Qt.DropAction.CopyAction)
-    wait_for(lambda: loaded(board))
+    wait_for(lambda: len(delivered) == 2 and loaded(board))
     assert delivered == [True, True] and len(canvas.pieces) == 4
     assert len(canvas.scene().selectedItems()) == 3
     assert FolderService(library).memberships(ids[0]) == (folder.id,)

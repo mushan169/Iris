@@ -4,12 +4,16 @@ import math
 import sqlite3
 from uuid import UUID
 
-from iris.domain.assets import AssetUnavailableError
-from iris.domain.colors import MAX_COLORS, ColorSwatch, InvalidPaletteError
+from iris.domain.assets import AssetQuery, AssetUnavailableError
+from iris.domain.colors import (
+    MAX_COLORS, ColorPairHit, ColorPairPage, ColorRange, ColorSwatch, InvalidPaletteError,
+)
 from iris.infrastructure.database.access import LibraryRepository
+from iris.infrastructure.database.assets import SQLiteAssetRepository
+from iris.infrastructure.database.search import swatch
 
 
-def _require_visible(db: sqlite3.Connection, key: str) -> None:
+def require_visible_asset(db: sqlite3.Connection, key: str) -> None:
     if db.execute("""
         SELECT 1 FROM assets WHERE id = ? AND imported_at IS NOT NULL AND deleted_at IS NULL
     """, (key,)).fetchone() is None:
@@ -27,7 +31,7 @@ class SQLitePaletteRepository(LibraryRepository):
     def get(self, asset_id: UUID) -> tuple[ColorSwatch, ...] | None:
         key = str(asset_id)
         with self._connect() as db:
-            _require_visible(db, key)
+            require_visible_asset(db, key)
             header = db.execute(
                 "SELECT color_count FROM palettes WHERE asset_id = ?", (key,)
             ).fetchone()
@@ -41,21 +45,23 @@ class SQLitePaletteRepository(LibraryRepository):
                 row["rank"] != rank for rank, row in enumerate(rows, 1)
             ):
                 raise InvalidPaletteError("色板记录不完整，请重新提取。")
-            try:
-                colors = tuple(
-                    ColorSwatch(row["hex"], (row["lab_l"], row["lab_a"], row["lab_b"]), row["weight"])
-                    for row in rows
-                )
-            except ValueError as exc:
-                raise InvalidPaletteError("主色记录无效，请重新提取。") from exc
+            colors = tuple(swatch(row) for row in rows)
             _check_palette(colors)
             return colors
+
+    def search_pair(
+        self, first: ColorRange, second: ColorRange, *, offset: int, limit: int,
+    ) -> ColorPairPage:
+        query = AssetQuery(color_ranges=(first, second))
+        page = SQLiteAssetRepository(self.library).list_assets("newest", offset, limit, query=query)
+        items = tuple(ColorPairHit(asset.id, *asset.matched_colors) for asset in page.items)
+        return ColorPairPage(items, page.total, page.pending)
 
     def save(self, asset_id: UUID, colors: tuple[ColorSwatch, ...]) -> None:
         key = str(asset_id)
         _check_palette(colors)
         with self._connect(write=True) as db:
-            _require_visible(db, key)
+            require_visible_asset(db, key)
             # Cascade the old swatches inside this transaction so a failed write restores them.
             db.execute("DELETE FROM palettes WHERE asset_id = ?", (key,))
             db.execute("INSERT INTO palettes(asset_id, color_count) VALUES (?, ?)", (key, len(colors)))

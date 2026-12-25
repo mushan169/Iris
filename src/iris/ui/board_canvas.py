@@ -16,11 +16,13 @@ from PySide6.QtWidgets import (
 )
 
 from iris.domain.library import Library
-from iris.services import ImageService, Raster
+from iris.services import ImageRegion, ImageService, Raster
 from iris.services.boards import BoardItem, MAX_COORDINATE, MAX_SCALE, MIN_SCALE
 from iris.ui.board_handles import Handles, ROTATE, TransformDrag
+from iris.ui.lightness import draw_grid
 from iris.ui.style import icon
 from iris.ui.tasks import Tasks, pixmap
+from iris.ui.theme import ui_color
 
 _EDGE = 224
 _PITCH = _EDGE + 22
@@ -28,12 +30,20 @@ _PLACEHOLDERS = {"missing": "素材已永久删除", "trashed": "素材在回收
 _WARNING = "#f7c7ab"
 
 
+def _image_rect(width: int, height: int) -> QRectF:
+    factor = _EDGE / max(width, height)
+    w, h = width * factor, height * factor
+    return QRectF(-w / 2, -h / 2, w, h)
+
+
 class Piece(QGraphicsObject):
     changed = Signal()
 
     def __init__(self, item: BoardItem) -> None:
         super().__init__()
-        self._rect = QRectF(-_EDGE / 2, -_EDGE / 2, _EDGE, _EDGE)
+        # Use exact crop proportions even while loading and after permanent deletion.
+        box = item.region
+        self._rect = _image_rect(box.right - box.left, box.bottom - box.top) if box else _image_rect(1, 1)
         self.stretch_x = item.stretch_x
         self.stretch_y = item.stretch_y
         self.set_asset(item)
@@ -48,6 +58,8 @@ class Piece(QGraphicsObject):
     def set_asset(self, item: BoardItem) -> None:
         self.item = item
         self.image = QPixmap()
+        self.lightness = QPixmap()
+        self.grid = False
         self.loading = item.status == "active"
         self.message = _PLACEHOLDERS.get(item.status, "载入中…")
         self.marker = QPixmap()
@@ -79,11 +91,18 @@ class Piece(QGraphicsObject):
             self.setToolTip(error)
         else:
             self.image = pixmap(image)
-            factor = _EDGE / max(image.width, image.height)
-            w, h = image.width * factor, image.height * factor
-            self.prepareGeometryChange()
-            self._rect = QRectF(-w / 2, -h / 2, w, h)
+            if box := self.item.region:
+                self.setToolTip(f"局部 {box.right - box.left} × {box.bottom - box.top}  ·  双击回看原图选区")
+            else:
+                self.prepareGeometryChange()
+                self._rect = _image_rect(image.width, image.height)
         self.update()
+
+    def has_image(self) -> bool:
+        return self.item.status == "active" and not self.image.isNull()
+
+    def can_review(self) -> bool:
+        return self.item.region is not None and self.has_image()
 
     def itemChange(self, change: QGraphicsObject.GraphicsItemChange, value: object) -> object:
         kind = self.GraphicsItemChange
@@ -126,7 +145,11 @@ class Piece(QGraphicsObject):
                 painter.drawText(QRectF(-110, 6, 220, 28), Qt.AlignmentFlag.AlignCenter, self.message)
         else:
             painter.scale(-1 if self.stretch_x < 0 else 1, -1 if self.stretch_y < 0 else 1)
-            painter.drawPixmap(rect, self.image, QRectF(self.image.rect()))
+            # Keep the original thumbnail and bounds independent of the study's resolution.
+            image = self.image if self.lightness.isNull() else self.lightness
+            painter.drawPixmap(rect, image, QRectF(image.rect()))
+            if self.grid:
+                draw_grid(painter, rect)
         painter.restore()
         if self.isSelected():
             outline = QPen(QColor("#c7b7ff"), 2)
@@ -140,6 +163,7 @@ class BoardCanvas(QGraphicsView):
     edited = Signal()
     scaled = Signal(float)
     updated = Signal()
+    region_requested = Signal(object)
 
     def __init__(self, library: Library) -> None:
         super().__init__()
@@ -147,7 +171,6 @@ class BoardCanvas(QGraphicsView):
         self.scene().setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
         bound = MAX_COORDINATE + 10000
         self.setSceneRect(-bound, -bound, 2 * bound, 2 * bound)
-        self.setBackgroundBrush(QColor("#14151a"))
         self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -170,11 +193,11 @@ class BoardCanvas(QGraphicsView):
         self.edited.connect(self.viewport().update)
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
-        super().drawBackground(painter, rect)
+        painter.fillRect(rect, ui_color("#14151a"))
         painter.save()
         origin = self.mapFromScene(QPointF())
         painter.resetTransform()
-        painter.setPen(QPen(QColor("#33353f"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setPen(QPen(ui_color("#33353f"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawPoints([
             QPointF(x, y) for x in range(origin.x() % 24, self.width(), 24)
             for y in range(origin.y() % 24, self.height(), 24)
@@ -240,6 +263,20 @@ class BoardCanvas(QGraphicsView):
             return
         super().mouseReleaseEvent(event)
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        piece = self.itemAt(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and isinstance(piece, Piece) and piece.can_review():
+            self.request_region(piece.item.id)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def request_region(self, key: UUID) -> None:
+        # The asset or board can change while a context menu is open.
+        piece = self.pieces.get(key)
+        if self.isEnabled() and piece and piece.can_review():
+            self.region_requested.emit(piece.snapshot())
+
     def stop(self) -> None:
         self._cancel_fit()
         self._drag = None
@@ -281,6 +318,21 @@ class BoardCanvas(QGraphicsView):
             for i, key in enumerate(ids)
         ))
 
+    def append_region(self, asset_id: UUID, region: ImageRegion) -> None:
+        visible = self.mapToScene(self.viewport().rect()).boundingRect()
+        center = visible.center()
+        rect = _image_rect(region.right - region.left, region.bottom - region.top)
+        # Prefer free space alongside the last addition. Stagger when the view is crowded.
+        dx = min(_PITCH, visible.width() / 3)
+        dy = min(_PITCH, visible.height() / 3)
+        for x, y in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)):
+            point = center + QPointF(x * dx, y * dy)
+            if not self.scene().items(rect.translated(point)):
+                break
+        else:
+            point = center + QPointF(dx, dy) * ((len(self.pieces) % 7 + 1) / 8)
+        self._place((BoardItem(uuid4(), asset_id, point.x(), point.y(), 1, 0, len(self.pieces), region=region),))
+
     def append_at(self, ids: tuple[UUID, ...], center: QPointF) -> None:
         if not ids:
             return
@@ -295,6 +347,9 @@ class BoardCanvas(QGraphicsView):
             )
             for i, key in enumerate(ids)
         )
+        self._place(items)
+
+    def _place(self, items: tuple[BoardItem, ...]) -> None:
         self._insert(items, fit=False)
         self.scene().clearSelection()
         for item in items:
@@ -325,9 +380,11 @@ class BoardCanvas(QGraphicsView):
             piece = self.pieces.get(key)
             if piece and piece.item.asset_id:
                 self._running += 1
-                self.tasks.start((self._revision, key), partial(
-                    self.images.thumbnail, piece.item.asset_id, size,
-                ))
+                if region := piece.item.region:
+                    render = partial(self.images.region_thumbnail, piece.item.asset_id, region, size)
+                else:
+                    render = partial(self.images.thumbnail, piece.item.asset_id, size)
+                self.tasks.start((self._revision, key), render)
 
     @Slot(object, object, str)
     def _received(self, key: tuple[int, UUID], result: Raster | None, error: str) -> None:

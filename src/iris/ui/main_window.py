@@ -1,6 +1,7 @@
 """Iris desktop library browser."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -18,24 +19,37 @@ from PySide6.QtWidgets import (
 )
 
 from iris import __version__
-from iris.domain.assets import Asset, AssetOrder
+from iris.domain.assets import Asset, AssetOrder, AssetQuery, ImageRegion
 from iris.domain.folders import Folder
-from iris.domain.library import Library, LibraryError
+from iris.domain.backup import BackupProgress
+from iris.domain.colors import ColorRange
+from iris.domain.library import Library, LibraryError, LibraryUpgrade
 from iris.domain.trash import PurgeRecovery
 from iris.services import (
-    FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
-    MetadataPatch, MetadataSelection, MetadataService, PaletteService, Raster, SmartFolder,
+    AssetService, FolderService, ImportProgress, ImportReport, ImportResult, ImportService, LibraryService,
+    MetadataPatch, MetadataSelection, MetadataService, PaletteService, Raster, RegionQuery, SmartFolder,
     SmartFolderService, TagSuggestion, TrashService,
 )
-from iris.services.boards import MAX_BOARD_ITEMS
+from iris.services.artists import ArtistService
+from iris.services.boards import MAX_BOARD_ITEMS, BoardItem
+from iris.services.browser_drop import BrowserImage
+from iris.services.extension_clip import ExtensionClip
+from iris.services.resource_links import LinkService, ResourceTopic
+from iris.services.resources import Resource
 from iris.ui.ai_bar import AIBar
+from iris.ui.app_menu import AppMenu
+from iris.ui.artists import ArtistDialog
 from iris.ui.asset_menu import AssetMenu
 from iris.ui.asset_model import AssetModel
 from iris.ui.backup import BackupDialog
 from iris.ui.board_drops import BoardDrops
+from iris.ui.board_source import BoardSourceDialog
 from iris.ui.boards import BoardDialog
+from iris.ui.browser_drop import Payload, run_import
+from iris.ui.clip_bridge import ChromeDrop
+from iris.ui.color_ranges import ColorRangesDialog
 from iris.ui.controls import EmptyState, Footer, Header
-from iris.ui.desktop_session import DesktopSession
+from iris.ui.desktop_session import DesktopPreferences, DesktopSession
 from iris.ui.details import DetailsPanel
 from iris.ui.drops import DropController
 from iris.ui.duplicates import DuplicateDialog
@@ -44,12 +58,17 @@ from iris.ui.grid import AssetGrid
 from iris.ui.import_conflict import Conflict, ImportConflictDialog, ImportDecisions
 from iris.ui.import_feedback import describe_import
 from iris.ui.metadata import MetadataPanel
+from iris.ui.palette_manager import PaletteManager
 from iris.ui.preview import Preview
+from iris.ui.resource_page import ResourcePage, ToolResourcesDialog
 from iris.ui.search import SearchBar
 from iris.ui.smart_folders import SmartDialog
+from iris.ui.source_gallery import SourceGallery
 from iris.ui.style import STYLE, icon
 from iris.ui.suggestions import TagDialog
 from iris.ui.tasks import Tasks
+from iris.ui.theme import is_light, set_light, themed_style
+from iris.ui.upgrade import UpgradeDialog
 
 
 type Navigation = tuple[tuple[Folder, ...], tuple[str, ...], tuple[SmartFolder, ...]]
@@ -81,19 +100,25 @@ def _extract_palettes(
 
 def _open(
     path: Path, create: bool, session: DesktopSession | None = None, *, expected_id: UUID | None = None,
-) -> OpenedLibrary:
+    confirmed: LibraryUpgrade | None = None, backup: Path | None = None, cancel: Event | None = None,
+    progress: Callable[[BackupProgress], None] | None = None,
+    on_upgraded: Callable[[], None] | None = None,
+) -> OpenedLibrary | LibraryUpgrade:
     recovered: list[ImportResult] = []
     purges: list[PurgeRecovery] = []
-    service = LibraryService.for_reopen(expected_id) if expected_id is not None else LibraryService()
-    library = service.create(path) if create else service.open(
-        path, on_recovery=recovered.append, on_purge_recovery=purges.append,
+    library = LibraryService().create(path) if create else LibraryService.open_desktop(
+        path, expected_id=expected_id, confirmed=confirmed, backup=backup, cancel=cancel,
+        on_progress=progress, on_upgraded=on_upgraded, on_recovery=recovered.append,
+        on_purge_recovery=purges.append,
     )
+    if isinstance(library, LibraryUpgrade):
+        return library
     navigation = _navigation(library)
     remembered = session is None or session.remember(library)
     return library, recovered, purges[0] if purges else PurgeRecovery(), navigation, remembered
 
 
-def _reopen(session: DesktopSession) -> OpenedLibrary | None:
+def _reopen(session: DesktopSession) -> OpenedLibrary | LibraryUpgrade | None:
     try:
         previous = session.last_library()
     except LibraryError:
@@ -115,11 +140,19 @@ class MainWindow(QMainWindow):
     def __init__(self, *, session: DesktopSession | None = None) -> None:
         super().__init__()
         self._session = session
+        self.artist_service = ArtistService(session.path.with_name("artists.json") if session else None)
+        self.artist_dialog: ArtistDialog | None = None
+        self.preferences = DesktopPreferences()
+        self._preference_writes = 0
+        self._inline_pending = False
+        self._close_after_inline = False
         self.setWindowTitle(f"Iris {__version__}")
         self.setWindowIcon(icon("iris"))
         self.resize(1140, 760)
         self.setMinimumSize(840, 520)
-        self.setStyleSheet(STYLE)
+        if is_light():
+            set_light(False)
+        themed_style(self, STYLE)
         self.setAcceptDrops(True)
         self.tasks = Tasks(self)
         self.tasks.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
@@ -138,16 +171,21 @@ class MainWindow(QMainWindow):
         self.duplicates: DuplicateDialog | None = None
         self.tag_dialog: TagDialog | None = None
         self.smart_dialog: SmartDialog | None = None
+        self.color_dialog: ColorRangesDialog | None = None
+        self.palette_manager: PaletteManager | None = None
         self.boards: BoardDialog | None = None
+        self.board_source: BoardSourceDialog | None = None
         self.backup_dialog: BackupDialog | None = None
+        self.upgrade_dialog: UpgradeDialog | None = None
         self.search = SearchBar()
         self.footer = Footer()
         self.empty = EmptyState()
         self.grid = AssetGrid(self.model)
         self.folders = FolderPanel(self._selected_ids)
-        self.ai = AIBar(lambda: (self.search.query(), self.folders.folder_id))
+        self.folders.tree.show_counts(self.preferences.include_subfolders)
+        self.ai = AIBar(lambda: (self._browse_query(), self.folders.folder_id))
         self.metadata = MetadataPanel()
-        self.details = DetailsPanel(self.model)
+        self.details = DetailsPanel(self.model, session)
         self._wide: bool | None = None
         self._reselect: UUID | None = None
         self.stack = QStackedWidget()
@@ -176,9 +214,20 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setSpacing(0)
         body.addWidget(self.folders)
-        body.addWidget(self.center, 1)
-        body.addWidget(self.details)
-        body.addWidget(self.metadata)
+        self.pages = QStackedWidget()
+        body.addWidget(self.pages, 1)
+        self.browser = QWidget()
+        self.pages.addWidget(self.browser)
+        browser = QHBoxLayout(self.browser)
+        browser.setContentsMargins(0, 0, 0, 0)
+        browser.setSpacing(0)
+        browser.addWidget(self.center, 1)
+        browser.addWidget(self.details)
+        browser.addWidget(self.metadata)
+        self._links = LinkService(session.path.with_name("resources.json") if session else None)
+        self.resources: ResourcePage | None = None
+        self.tool_resources: ToolResourcesDialog | None = None
+        self.source_gallery: SourceGallery | None = None
         layout.addLayout(body, 1)
         layout.addWidget(self.footer)
         self.stack.setContentsMargins(14, 8, 14, 8)
@@ -198,14 +247,18 @@ class MainWindow(QMainWindow):
         self.header.duplicates.clicked.connect(self._find_duplicates)
         self.search.changed.connect(lambda defer: self.reload(defer=defer))
         self.search.palette_button.toggled.connect(self._toggle_colors)
+        self.search.colors.multi.clicked.connect(self._edit_colors)
         self.search.colors.index.clicked.connect(self._index_palettes)
         self.search.ai.toggled.connect(self._toggle_ai)
         self.ai.searching.connect(self._searching)
         self.ai.results.connect(self._ranked)
+        self.ai.board_requested.connect(self._place_region)
         self.ai.tags_ready.connect(self._show_tags)
         self.ai.cleared.connect(self.reload)
         self.folders.navigate.connect(self._navigate)
+        self.folders.resources.toggled.connect(self._toggle_resources)
         self.folders.boards.clicked.connect(self._open_boards)
+        self.folders.palettes.clicked.connect(self._open_palettes)
         self.folders.smart.edit.connect(self._edit_smart)
         self.folders.smart.opened.connect(lambda entry: self.refresh(smart_id=entry.id))
         self.folders.edit.connect(self._edit_folders)
@@ -219,12 +272,20 @@ class MainWindow(QMainWindow):
         self.preview.opened.connect(self._preview_row)
         self.preview.closed.connect(self._return_to_grid)
         self.preview.inspector.toggled.connect(self._sync_details)
+        self.preview.region_requested.connect(self._search_region)
+        self.preview.board_requested.connect(self._place_region)
+        self.preview.canvas.region_changed.connect(self.ai.cancel_region)
+        self.ai.region_status.connect(self.preview.region_bar.search_status)
         self.details.collapse.clicked.connect(self._collapse_details)
         self.details.edit.clicked.connect(self.edit_metadata)
         self.details.edit_source.connect(self._edit_source)
+        self.details.save_field.connect(self._save_field)
         self.details.filter_color.connect(self._filter_color)
         self.details.navigate.connect(self._visit_folder)
         self.search.colors.inspected.connect(self.details.show_palette)
+        self.details.retry.clicked.connect(self.search.colors.refresh)
+        # Serialize saves, target changes and library switches without locking the grid.
+        self.details.collector.requested.connect(lambda work: self.tasks.start("saved-palettes", work))
         self.empty.primary.clicked.connect(self._primary)
         self.empty.secondary.clicked.connect(
             lambda: self.choose_folder() if self.model.library else self.choose_library(False)
@@ -240,10 +301,10 @@ class MainWindow(QMainWindow):
         self.model.failed.connect(self._page_failed)
         QShortcut(QKeySequence("Ctrl+O"), self, activated=partial(self.choose_library, False))
         QShortcut(QKeySequence("Ctrl+N"), self, activated=partial(self.choose_library, True))
-        QShortcut(QKeySequence("Ctrl+I"), self, activated=self.choose_files)
-        QShortcut(QKeySequence("Ctrl+E"), self, activated=self.edit_metadata)
+        QShortcut(QKeySequence("Ctrl+I"), self.browser, activated=self.choose_files)
+        QShortcut(QKeySequence("Ctrl+E"), self.browser, activated=self.edit_metadata)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
-        QShortcut(QKeySequence("F5"), self, activated=self.refresh)
+        QShortcut(QKeySequence("F5"), self.browser, activated=self.refresh)
         delete = QShortcut(QKeySequence("Delete"), self.grid)
         delete.setContext(Qt.ShortcutContext.WidgetShortcut)
         delete.setAutoRepeat(False)
@@ -251,10 +312,43 @@ class MainWindow(QMainWindow):
         remove = QShortcut(QKeySequence("Shift+Delete"), self.grid, activated=self._remove_selection)
         remove.setContext(Qt.ShortcutContext.WidgetShortcut)
         remove.setAutoRepeat(False)
+        self.chrome_drop = ChromeDrop(self)
+        self.app_menu = AppMenu(self)
+        self.header.menu_button.setMenu(self.app_menu)
         if session is not None:
             self._set_busy(True)
-            self.footer.message.setText("正在打开上次使用的素材库…")
-            self.tasks.start("startup", partial(_reopen, session))
+            self.footer.message.setText("正在读取偏好设置…")
+            self.tasks.start("preferences", session.preferences)
+
+    def set_reopen_last_library(self, enabled: bool) -> None:
+        self._apply_preferences(replace(self.preferences, reopen_last_library=enabled))
+
+    def set_include_subfolders(self, enabled: bool) -> None:
+        self._apply_preferences(replace(self.preferences, include_subfolders=enabled))
+
+    def set_light_theme(self, enabled: bool) -> None:
+        self._apply_preferences(replace(self.preferences, light_theme=enabled))
+
+    def _apply_preferences(self, preferences: DesktopPreferences, *, save: bool = True) -> None:
+        previous = self.preferences
+        self.preferences = preferences
+        self.app_menu.sync()
+        if previous.light_theme != preferences.light_theme:
+            set_light(preferences.light_theme)
+        if previous.include_subfolders != preferences.include_subfolders:
+            self.folders.tree.show_counts(preferences.include_subfolders)
+            self.folders.update_actions()
+            if self.model.library and self._browse_query() != self.model.query:
+                self.reload()
+        if save and self._session and previous != preferences:
+            self._preference_writes += 1
+            self.tasks.start("save-preferences", partial(self._session.remember_preferences, preferences))
+
+    def _browse_query(self) -> AssetQuery:
+        query = self.search.query()
+        if self.folders.tree.browsing_subfolders():
+            return replace(query, include_subfolders=True)
+        return query
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -266,6 +360,12 @@ class MainWindow(QMainWindow):
                 self._sync_details()
 
     def _focus_search(self) -> None:
+        if self.resources and self.folders.resources.isChecked():
+            if self.source_gallery and self.pages.currentWidget() is self.source_gallery:
+                self._return_to_resources()
+            self.resources.search.setFocus()
+            self.resources.search.selectAll()
+            return
         if not self._busy:
             self.preview.reject()
             self.search.focus_search()
@@ -314,7 +414,9 @@ class MainWindow(QMainWindow):
         toggle = self.preview.inspector if viewing else self.footer.inspector
         visible = bool(library and toggle.isChecked() and not self.preview.reviewing and self.metadata.data is None)
         compact = viewing and not self._wide and (visible or self.metadata.data is not None)
-        self.folders.setVisible(self.model.library is not None and not compact and not self.preview.reviewing)
+        self.folders.setVisible(self.folders.resources.isChecked() or (
+            self.model.library is not None and not compact and not self.preview.reviewing
+        ))
         resized = self.details.isHidden() == visible
         self.details.setVisible(visible)
         indexes = self.grid.selectedIndexes() if library else []
@@ -333,7 +435,7 @@ class MainWindow(QMainWindow):
         interested = not colors.isHidden() or (visible and selected is not None)
         colors.selection(library if interested else None, selected if interested else None)
         if changed and visible and selected:
-            self.details.show_palette(colors.hint.text(), colors.palette)
+            self.details.show_palette(colors.hint.text(), colors.palette, colors.failed)
 
     def _reveal_selection(self) -> None:
         selected = self.grid.selectedIndexes()
@@ -394,7 +496,12 @@ class MainWindow(QMainWindow):
         elif self.stack.currentWidget() is self.loading and self.ai.source is None:
             self.reload()
 
-    def _open_boards(self, *, add_selection: bool = False) -> None:
+    def _place_region(self, asset_id: UUID, region: ImageRegion) -> None:
+        self._open_boards(region=(asset_id, region))
+
+    def _open_boards(
+        self, *, add_selection: bool = False, region: tuple[UUID, ImageRegion] | None = None,
+    ) -> None:
         if self._busy or self.model.trashed or not self.model.library:
             return
         if self.boards is not None:
@@ -402,20 +509,39 @@ class MainWindow(QMainWindow):
                 self.boards.showNormal()
             self.boards.raise_()
             self.boards.activateWindow()
-            if add_selection:
+            if region:
+                self.boards.place_region(*region)
+            elif add_selection:
                 self.boards.add.click()
             return
-        board = BoardDialog(self.model.library, self._selected_ids())
+        board = BoardDialog(self.model.library, self._selected_ids(), initial_region=region)
         self.boards = board
         BoardDrops(self, board, self.model.library)
         board.finished.connect(self._end_boards)
         board.cancel_import.clicked.connect(self.cancel_batch)
         board.browse_requested.connect(self._browse_board)
+        board.region_requested.connect(self._show_board_source)
+        board.resources_requested.connect(partial(self._open_tool_resources, board))
         # Leave the grid reachable on the same screen, even on a small laptop.
         screen = self.screen().availableGeometry()
         board.resize(min(1080, screen.width() // 2), min(710, screen.height() - 80))
         board.move(screen.right() - board.width() - 16, screen.center().y() - board.height() // 2)
         board.show()
+
+    def _show_board_source(self, item: BoardItem) -> None:
+        board = self.boards
+        if (self._busy or not self.model.library or not board or board.busy or board._closing
+                or self.board_source is not None or item.status != "active"
+                or item.asset_id is None or item.region is None):
+            return
+        dialog = self.board_source = BoardSourceDialog(board, self.model, item.asset_id, item.region)
+        dialog.finished.connect(self._end_board_source)
+        dialog.show()
+
+    def _end_board_source(self) -> None:
+        if self.board_source is not None:
+            self.board_source.deleteLater()
+            self.board_source = None
 
     def _browse_board(self) -> None:
         board = self.boards
@@ -429,18 +555,150 @@ class MainWindow(QMainWindow):
             self.import_paths(files, board_point=center)
 
     def _end_boards(self) -> None:
+        if self.board_source is not None:
+            # A dismissed viewer may still own a running decode. Keep its Qt parent alive.
+            self.board_source.finished.connect(self._end_boards)
+            self.board_source.reject()
+            return
         if self.boards is not None:
             self.boards.deleteLater()
             self.boards = None
 
     def _navigate(self) -> None:
+        self.folders.resources.setChecked(False)
         if self.folders.smart.active:
             self.folders.smart.set_active(None)
             self.search.reset(notify=False)
         self.reload()
 
+    def _toggle_resources(self, active: bool) -> None:
+        if active:
+            if self.resources is None:
+                self.resources = ResourcePage(self._links)
+                self.pages.addWidget(self.resources)
+                self.folders.layout().addWidget(self.resources.sidebar, 1)
+                self.resources.back.clicked.connect(self.folders.resources.click)
+                self.resources.source_requested.connect(self._browse_source)
+                self.resources.sidebar.artists.clicked.connect(self._open_artists)
+            self.drops.clear()
+            self.pages.setCurrentWidget(self.resources)
+            self.browser_tools.hide()
+            self.footer.hide()
+            self.folders.library_tools.hide()
+            self.resources.sidebar.show()
+            self.resources.enter(self.model.library)
+        elif self.resources:
+            # The original widgets still own their draft, selection, zoom and scroll position.
+            if self.source_gallery and self.pages.currentWidget() is self.source_gallery:
+                self.source_gallery.clear()
+            self.resources.leave()
+            self.resources.sidebar.setEnabled(True)
+            self.resources.sidebar.hide()
+            self.folders.library_tools.show()
+            self.browser_tools.setVisible(self.preview.row < 0)
+            self.footer.setVisible(self.preview.row < 0)
+            self.centralWidget().layout().activate()
+            self.pages.setCurrentWidget(self.browser)
+            self._sync_details()
+            if self.metadata.data is None:
+                (self.preview if self.preview.row >= 0 else self.grid).setFocus()
+        self.folders.update_actions()
+
+    def _open_artists(self) -> None:
+        if self.artist_dialog or not self.model.library:
+            return
+        selection = () if self.model.trashed else self._selected_ids()
+        dialog = ArtistDialog(self, self.artist_service, self.model.library, selection)
+        self.artist_dialog = dialog
+        dialog.finished.connect(self._end_artists)
+        dialog.open()
+
+    def _end_artists(self) -> None:
+        self.artist_dialog.deleteLater()
+        self.artist_dialog = None
+
+    def _browse_source(self, site: Resource) -> None:
+        if not self.resources or not self.resources.isVisible() or not self.resources.sources:
+            return
+        if self.source_gallery is None:
+            self.source_gallery = SourceGallery()
+            self.pages.addWidget(self.source_gallery)
+            self.source_gallery.back.clicked.connect(self._return_to_resources)
+        self.resources.sidebar.setEnabled(False)
+        self.pages.setCurrentWidget(self.source_gallery)
+        self.source_gallery.browse(self.resources.sources, site)
+
+    def _return_to_resources(self) -> None:
+        if not self.resources or not self.source_gallery:
+            return
+        self.source_gallery.clear()
+        self.resources.sidebar.setEnabled(True)
+        self.pages.setCurrentWidget(self.resources)
+        self.resources.refresh_sources()
+
+    def _open_tool_resources(self, owner: QDialog, topic: ResourceTopic) -> None:
+        if self.tool_resources or self._closing or not owner.isVisible() or not owner.isEnabled():
+            return
+        if owner is self.boards and (self._busy or self.boards.busy or self.boards._closing):
+            return
+        if self.resources and self.resources.busy:
+            # Finish any directory write before handing the shared service to the tool.
+            QTimer.singleShot(25, owner, partial(self._open_tool_resources, owner, topic))
+            return
+        if self.resources and (self.resources.editor or self.resources.review):
+            # An independent board can remain interactive during a main-window link edit.
+            pending = self.resources.editor or self.resources.review
+            pending.raise_()
+            pending.activateWindow()
+            return
+        dialog = self.tool_resources = ToolResourcesDialog(owner, self._links, topic)
+        dialog.finished.connect(self._end_tool_resources)
+        dialog.show()
+        dialog.page.activate()
+
+    def _end_tool_resources(self) -> None:
+        dialog, self.tool_resources = self.tool_resources, None
+        if dialog:
+            if (self.resources and self.folders.resources.isChecked()
+                    and self.resources.directory != dialog.page.directory):
+                self.resources.reload_links()
+            dialog.deleteLater()
+
+    def _open_palettes(self) -> None:
+        if self._busy or self.model.trashed or not self.model.library:
+            return
+        collector = self.details.collector
+        if collector.pending:
+            QTimer.singleShot(25, self, self._open_palettes)
+            return
+        self._set_busy(True)
+        manager = PaletteManager(self, self.model, collector.catalog, self._session)
+        self.palette_manager = manager
+        manager.resources.clicked.connect(lambda: self._open_tool_resources(manager, ResourceTopic.COLORS))
+        manager.requested.connect(lambda work: self.tasks.start("palette-manager", work))
+        manager.finished.connect(self._end_palettes)
+        manager.open()
+        manager.refresh()
+
+    def _end_palettes(self) -> None:
+        manager = self.palette_manager
+        self.palette_manager = None
+        self._set_busy(False)
+        if manager is not None:
+            collector = self.details.collector
+            if (manager.modified or manager.catalog.targets != collector.catalog.targets
+                    or manager.catalog.groups != collector.catalog.groups):
+                collector.refresh_target(manager.target_id)
+            if manager.search_ranges and manager.result() == QDialog.DialogCode.Accepted:
+                self.search.palette_button.setChecked(True)
+                self.search.colors.apply_ranges(manager.search_ranges)
+            manager.deleteLater()
+
     def _edit_smart(self, entry: SmartFolder | None) -> None:
         if self._busy or self.model.trashed or not self.model.library:
+            return
+        if entry is None and self.search.colors.ranges:
+            self._notice("智能文件夹暂不支持多色条件。请先清除多色筛选。")
             return
         self._set_busy(True)
         self.smart_dialog = SmartDialog(
@@ -547,12 +805,33 @@ class MainWindow(QMainWindow):
             self.refresh(reload=self.model.query.active)
         dialog.deleteLater()
 
+    def _edit_colors(self) -> None:
+        if self._busy or self.model.trashed or not self.model.library:
+            return
+        bar = self.search.colors
+        single = bar.query()
+        ranges = (ColorRange(single),) if single else bar.ranges
+        self._set_busy(True)
+        self.color_dialog = ColorRangesDialog(self, ranges=ranges)
+        self.color_dialog.finished.connect(self._end_colors)
+        self.color_dialog.open()
+
+    def _end_colors(self, result: int) -> None:
+        dialog, self.color_dialog = self.color_dialog, None
+        if dialog is None:
+            return
+        self._set_busy(False)
+        if result == QDialog.DialogCode.Accepted:
+            self.search.colors.apply_ranges(dialog.ranges)
+        dialog.deleteLater()
+
     def _toggle_colors(self, enabled: bool) -> None:
         colors = self.search.colors
         if enabled and self.model.library and not self.folders.in_trash:
             colors.show()
         else:
-            active = colors.query() is not None
+            active = colors.query() is not None or bool(colors.ranges)
+            self.search.picker.hide()
             colors.hide()
             colors.reset()
             if active:
@@ -576,6 +855,13 @@ class MainWindow(QMainWindow):
         self.footer.progress.setValue(processed)
         if not self._stop.is_set():
             self.footer.message.setText(f"正在提取色板  {processed} / {total}")
+
+    def _search_region(self, request: RegionQuery) -> None:
+        if self._busy or self.model.trashed or self.model.library is None:
+            return
+        with QSignalBlocker(self.search.ai):
+            self.search.ai.setChecked(True)
+        self.ai.search_region(self.model.library, request)
 
     def _toggle_ai(self, enabled: bool) -> None:
         if enabled and self.model.library and not self.folders.in_trash:
@@ -604,7 +890,7 @@ class MainWindow(QMainWindow):
         if self._closing or not self.model.library:
             return
         self.model.load(
-            self.model.library, self.model.order, self.folders.folder_id, self.search.query(),
+            self.model.library, self.model.order, self.folders.folder_id, self._browse_query(),
             ranking=hits,
         )
         if not pending:
@@ -688,6 +974,10 @@ class MainWindow(QMainWindow):
         if (self._busy or self.model.trashed or self.preview.reviewing
                 or not self.model.library or not (ids := self._selected_ids())):
             return
+        if self.details.inline.field:
+            self.details.submit_field()
+            if self.details.inline.field:
+                return
         # Pin both the library and selection until the edit has finished.
         self._set_busy(True)
         self.grid.setEnabled(False)
@@ -696,6 +986,53 @@ class MainWindow(QMainWindow):
         self.tasks.start(
             ("metadata-read", name, source_draft), partial(MetadataService(self.model.library).read, ids),
         )
+
+    def _save_field(
+        self, target: tuple[Library, UUID], change: str | MetadataPatch, adopting: bool,
+    ) -> None:
+        # Focus can move the selection before a blur save. Always use the editor's original ID.
+        library, asset_id = target
+        if self._busy or self._closing or self.model.trashed or self.model.library != library:
+            self.details.inline.fail("当前无法保存，请稍后重试。")
+            return
+        if isinstance(change, str):
+            work = partial(AssetService(library).rename, asset_id, change)
+        elif adopting and change.source_url and change.source_url.strip():
+            work = partial(MetadataService(library).adopt_source, asset_id, change)
+        else:
+            work = partial(MetadataService(library).update, (asset_id,), change)
+        self._inline_pending = True
+        self._set_busy(True)
+        self.tasks.start(("inline", asset_id, change), work)
+
+    def _field_saved(self, asset_id: UUID, change: str | MetadataPatch, error: str) -> None:
+        self._inline_pending = False
+        closing, self._close_after_inline = self._close_after_inline, False
+        self._set_busy(False)
+        if error:
+            if self.details.inline.saving:
+                self.details.inline.fail(error)
+            self._notice(error)
+            return
+        self.details.end_field()
+        if closing:
+            QTimer.singleShot(0, self.close)
+            return
+        self._notice("已保存素材信息")
+        rename = isinstance(change, str)
+        if rename:
+            self.model.display_rename(asset_id, change)
+            row = self.preview.row
+            if row >= 0 and not self.preview.reviewing and self.model.asset(row).id == asset_id:
+                self.preview.display_title(self.model.asset(row))
+        reorder = (rename and self.model.order == "name") or (
+            not rename and change.rating is not None and self.model.order == "rating"
+        )
+        reload = self.model.query.active or self.folders.smart.active is not None or reorder
+        if reload or (not rename and (change.add_tags or change.remove_tags)):
+            self.refresh(reload=reload, retain=asset_id)
+        elif self._selected_ids() == (asset_id,):
+            self._sync_details(refresh=True)
 
     def _save_metadata(self, patch: MetadataPatch) -> None:
         if not self.metadata.data or not self.model.library or not self.metadata.isEnabled():
@@ -739,6 +1076,10 @@ class MainWindow(QMainWindow):
         self, *, reload: bool = True, smart_id: UUID | None = None, retain: UUID | None = None,
     ) -> None:
         if self.model.library and not self._busy:
+            if self.details.inline.field:
+                self.details.submit_field()
+                if self.details.inline.field:
+                    return
             self._set_busy(True)
             self.tasks.start(("navigation", reload, smart_id, retain), partial(_navigation, self.model.library))
 
@@ -753,18 +1094,22 @@ class MainWindow(QMainWindow):
             self.open_library(Path(path), create=create)
 
     def _set_busy(self, busy: bool, batch: bool = False) -> None:
+        if busy:
+            self.folders.resources.setChecked(False)
         self._busy = busy
         if self.boards:
             self.boards.set_browser_busy(busy)
         if busy:
             self.ai.cancel_suggestions()
+            self.ai.cancel_region()
             self.drops.clear()
         # Imports and new palette matches can shift offsets while paging.
         self.model.paging_paused = batch
         self.header.setEnabled(not busy)
         self.search.setEnabled(not busy)
         self.ai.setEnabled(not busy)
-        self.folders.setEnabled(not busy)
+        self.folders.set_library_enabled(not busy)
+        self.folders.resources.setEnabled(not busy)
         self.details.setEnabled(not busy)
         self.preview.setEnabled(not busy)
         self.footer.inspector.setEnabled(not busy)
@@ -779,8 +1124,13 @@ class MainWindow(QMainWindow):
                 self.footer.hide()
 
     def open_library(self, root: Path, *, create: bool = False) -> None:
-        if self._busy:
+        if self._busy or self.tool_resources or self.artist_dialog:
             return
+        if self.board_source is not None:
+            self.board_source.reject()
+            if self.board_source is not None:
+                QTimer.singleShot(30, partial(self.open_library, root, create=create))
+                return
         if self.boards is not None:
             if self.boards.busy:
                 self._notice("请等参考板处理完成再切换素材库。")
@@ -790,14 +1140,35 @@ class MainWindow(QMainWindow):
                 if self.boards._closing:
                     QTimer.singleShot(30, partial(self.open_library, root, create=create))
                 return
+        self.chrome_drop.revoke()
         if self.model.library:
             self._toggle_ai(False)
         self._set_busy(True)
         self.footer.message.setText("正在创建素材库…" if create else "正在打开素材库…")
         self.tasks.start("library", partial(_open, root, create, self._session))
 
+    def _confirm_upgrade(self, destination: Path | None) -> None:
+        dialog = self.upgrade_dialog
+        if dialog is None:
+            return
+        request = dialog.upgrade
+        self.tasks.start("upgrade", partial(
+            _open, request.library.root, False, self._session, expected_id=request.library.id,
+            confirmed=request, backup=destination, cancel=dialog.stop, progress=dialog.progress.emit,
+            on_upgraded=dialog.committed.set,
+        ))
+
+    def _end_upgrade(self, result: int) -> None:
+        dialog, self.upgrade_dialog = self.upgrade_dialog, None
+        if dialog:
+            dialog.deleteLater()
+        if result == QDialog.DialogCode.Rejected:
+            self._set_busy(False)
+            self._notice("已取消打开旧版素材库。")
+
     def reload(self, order: AssetOrder | None = None, *, defer: bool = False) -> None:
         if self.model.library and not self._busy:
+            self.search.colors.set_pending(None)
             if rule := self.folders.smart.active:
                 self.folders.smart.set_active(rule, modified=self.search.query() != rule.query)
             if self.folders.in_trash != self.model.trashed:
@@ -817,13 +1188,15 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.loading)
             self.model.load(
                 self.model.library, order or self.model.order, self.folders.folder_id,
-                self.search.query(), defer=defer, trashed=self.folders.in_trash,
+                self._browse_query(), defer=defer, trashed=self.folders.in_trash,
             )
             self._count()
 
     def _page_loaded(self, total: int) -> None:
         if self._closing:
             return
+        if self.model.query.color_ranges and self.model.query == self._browse_query():
+            self.search.colors.set_pending(self.model.pending_colors)
         self._count()
         if self.stack.currentWidget() != self.grid:
             if not total:
@@ -839,8 +1212,10 @@ class MainWindow(QMainWindow):
                     self.empty.primary.setText("编辑智能文件夹")
                 elif self.model.query.active:
                     self.empty.set_empty_query()
-                    if self.model.query.color:
-                        self.empty.subtitle.setText("请先提取全库色板，或调大颜色容差后再试。")
+                    if self.model.query.color_ranges:
+                        self.empty.subtitle.setText("请补齐色板，或放宽各色的容差和占比。小面积颜色可能未进入前五个主色。")
+                    elif self.model.query.color:
+                        self.empty.subtitle.setText("请先提取全库色板，或向左调低颜色准确度后再试。")
                 elif self.model.trashed:
                     self.empty.set_empty_trash()
                 elif self.model.folder_id:
@@ -851,7 +1226,8 @@ class MainWindow(QMainWindow):
             if total:
                 self.grid.scrollToTop()
                 focus = QApplication.focusWidget()
-                if (not self.folders.tree.hasFocus() and not self.search.isAncestorOf(focus)
+                if (not self.search.picker.isVisible() and not self.folders.tree.hasFocus()
+                        and not self.search.isAncestorOf(focus)
                         and not self.ai.isAncestorOf(focus)):
                     self.grid.setFocus()
         # After an edit, only select the original ID if it still matches the loaded page.
@@ -885,12 +1261,14 @@ class MainWindow(QMainWindow):
             text = f"相似度排序    {self.model.total} 张"
         if self.model.trashed:
             text = "回收站    " + text
+        elif self.model.query.include_subfolders:
+            text += " · 含子文件夹"
         self.footer.count.setText(text + (f"    已选 {selected} 张" if selected else ""))
 
     def choose_files(self) -> None:
         if self.model.library and not self._busy:
             paths, _ = QFileDialog.getOpenFileNames(
-                self, "选择图片", "", "图片 (*.jpg *.jpeg *.png *.bmp *.webp);;所有文件 (*)"
+                self, "选择图片", "", "图片和 Iris 图片包 (*.jpg *.jpeg *.png *.bmp *.webp *.irisclip);;所有文件 (*)"
             )
             self.import_paths(paths)
 
@@ -918,7 +1296,8 @@ class MainWindow(QMainWindow):
         current = self.folders.tree.selected_folder()
         source = current.id if current else None
         if source == folder_id:
-            self._notice("素材已在当前文件夹")
+            self._notice("请从图片所属的子文件夹移入当前文件夹。"
+                         if self.model.query.include_subfolders else "素材已在当前文件夹")
             return
         self._edit_folders(
             partial(self.folders.service.move_assets, source, folder_id, ids),
@@ -938,10 +1317,30 @@ class MainWindow(QMainWindow):
             partial(self.folders.service.add_assets, folder_id, ids),
         )
 
+    def import_web_image(
+        self, image: BrowserImage | ExtensionClip, payload: Payload, folder_id: UUID | None,
+    ) -> None:
+        library = self.model.library
+        if self._busy or not library or self._closing:
+            return
+        self._set_busy(True, batch=True)
+        self._stop = Event()
+        self.footer.message.setText("正在导入网页图片…")
+        decisions = ImportDecisions(library, self._stop, self.conflict.emit)
+        self.tasks.start("import", partial(
+            run_import, library, image, payload, folder_id, self._stop, decisions, self.artist_service,
+        ))
+
     def import_paths(
         self, paths: list[str | Path], *, folder_id: UUID | None = None, board_point: QPointF | None = None,
     ) -> None:
         if self._busy or not self.model.library or not paths:
+            return
+        if board_point is None and any(Path(path).suffix.lower() == ".irisclip" for path in paths):
+            if len(paths) != 1:
+                self._notice("请单独选择一个 .irisclip 图片包。")
+                return
+            self.import_web_image(ExtensionClip(Path(paths[0])), None, folder_id)
             return
         if board_point is not None:
             if self.boards is None or self.boards.busy:
@@ -965,6 +1364,7 @@ class MainWindow(QMainWindow):
         if self._stop.is_set() or self._closing:
             request.ready.set()
             return
+        self.chrome_drop.pending_import()
         owner = self.boards if self.boards and self.boards.importing else self
         dialog = ImportConflictDialog(owner, request)
         self.import_dialog = dialog
@@ -1001,6 +1401,49 @@ class MainWindow(QMainWindow):
     def _finished(self, key: str | tuple, result: object, error: str) -> None:
         if self._closing:
             return
+        if key == "preferences" and self._session:
+            if isinstance(result, DesktopPreferences):
+                self._apply_preferences(result, save=False)
+            if self.preferences.reopen_last_library:
+                self.footer.message.setText("正在打开上次使用的素材库…")
+                self.tasks.start("startup", partial(_reopen, self._session))
+            else:
+                self._set_busy(False)
+                self.footer.hide()
+            return
+        if key == "save-preferences":
+            self._preference_writes -= 1
+            if not result and not self._preference_writes:
+                self._notice("无法保存偏好设置，本次更改仅在当前窗口有效。", self._details, self._retry_assets)
+                self.footer.show()
+            return
+        if isinstance(result, LibraryUpgrade):
+            dialog = self.upgrade_dialog = UpgradeDialog(self, result)
+            dialog.requested.connect(self._confirm_upgrade)
+            dialog.finished.connect(self._end_upgrade)
+            dialog.open()
+            return
+        if key == "upgrade" and self.upgrade_dialog is not None:
+            dialog = self.upgrade_dialog
+            if error and dialog.committed.is_set():
+                dialog.accept()
+                self._set_busy(False)
+                self._notice("数据库已升级，但打开素材库失败。请检查详情后重新打开。", error)
+                return
+            if error:
+                dialog.failed(error)
+                if dialog.stop.is_set():
+                    dialog.reject()
+                return
+            dialog.accept()
+            key = "library"
+        if key == "saved-palettes":
+            self.details.collector.finished(result, error)
+            return
+        if key == "palette-manager":
+            if self.palette_manager:
+                self.palette_manager.finished_work(result, error)
+            return
         if key == "smart-write" and self.smart_dialog is not None:
             if error:
                 self.smart_dialog.show_error(error)
@@ -1017,10 +1460,14 @@ class MainWindow(QMainWindow):
                 self.tag_dialog.added = result
                 self.tag_dialog.accept()
             return
+        if isinstance(key, tuple) and key[0] == "inline":
+            self._field_saved(key[1], key[2], error)
+            return
         if isinstance(key, tuple) and key[0] == "metadata-read":
             if isinstance(result, MetadataSelection):
                 self.details.hide()
                 self.metadata.populate(result, key[1], key[2])
+                self.folders.resources.setEnabled(True)
                 self._sync_details()
                 self._notice("")
             else:
@@ -1041,6 +1488,11 @@ class MainWindow(QMainWindow):
                 )
             return
         self._set_busy(False)
+        if key == "chrome-create":
+            self.chrome_drop.finish_create(result, error)
+            return
+        if key == "import":
+            self.chrome_drop.finish_import(result, error)
         if key == "startup" and result is None:
             if error:
                 self._notice("无法自动打开上次的素材库，请手动打开。", error)
@@ -1060,7 +1512,7 @@ class MainWindow(QMainWindow):
                 self._notice(error)
             self.search.colors.refresh()
             # Resume a deferred first page or a failed AI search cleared during the batch.
-            if self.search.query().color or (
+            if self.model.query.color_ranges or self.search.query().color or (
                 self.stack.currentWidget() is self.loading and self.ai.source is None
             ):
                 self.reload()
@@ -1149,7 +1601,11 @@ class MainWindow(QMainWindow):
                 self.reload()
             elif key[0] == "edit":
                 _, message, reload = key
-                self._notice(f"{message} {result} 张" if isinstance(result, int) else message)
+                if isinstance(result, int):
+                    message = f"{message} {result} 张"
+                    if self.model.query.include_subfolders:
+                        message += " · 子文件夹中的图片仍会显示"
+                self._notice(message)
                 self.refresh(reload=reload or self.folders.smart.active is not None)
             elif key[0] == "navigation" and isinstance(result, tuple):
                 folders, tags, smart = result
@@ -1162,7 +1618,7 @@ class MainWindow(QMainWindow):
                 if (
                     key[1] or previous != self.folders.smart.active
                     or self.folders.folder_id != self.model.folder_id
-                    or self.search.query() != self.model.query
+                    or self._browse_query() != self.model.query
                 ):
                     retain = key[3] if key[3] and self._selected_ids() == (key[3],) else None
                     self.reload()
@@ -1186,6 +1642,8 @@ class MainWindow(QMainWindow):
             self.loading.setText("正在读取素材…")
             self.stack.setCurrentWidget(self.loading)
             self.model.load(library, self.model.order)
+            self.chrome_drop.start()
+            self.details.collector.open_library(library)
             self._report(recovered, recovery=True, purges=purges)
             if not remembered:
                 warning = "未能保存本机启动设置，下次可能需要手动打开素材库。"
@@ -1268,6 +1726,57 @@ class MainWindow(QMainWindow):
             picker.deleteLater()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.details.inline.field and not self._inline_pending:
+            self.details.submit_field()
+            if self.details.inline.field and not self._inline_pending:
+                event.ignore()
+                return
+        if self._inline_pending:
+            self._close_after_inline = True
+            event.ignore()
+            return
+        if self.tool_resources:
+            self.tool_resources.reject()
+            if self.tool_resources:
+                event.ignore()
+                QTimer.singleShot(30, self.close)
+                return
+        if self.artist_dialog:
+            self.artist_dialog.reject()
+            if self.artist_dialog:
+                event.ignore()
+                if self.artist_dialog.busy or self.artist_dialog.closing:
+                    QTimer.singleShot(30, self.close)
+                return
+        if self.resources and self.resources.busy:
+            event.ignore()
+            QTimer.singleShot(30, self.close)
+            return
+        if self.board_source is not None:
+            self.board_source.reject()
+            if self.board_source is not None:
+                event.ignore()
+                QTimer.singleShot(30, self.close)
+                return
+        if self.color_dialog is not None:
+            self.color_dialog.reject()
+        if self.upgrade_dialog is not None:
+            self.upgrade_dialog.reject()
+            if self.upgrade_dialog is not None:
+                event.ignore()
+                QTimer.singleShot(50, self.close)
+                return
+        if self.palette_manager is not None:
+            self.palette_manager.close()
+            if self.palette_manager is not None:
+                event.ignore()
+                QTimer.singleShot(30, self.close)
+                return
+        # Never clear a submitted collection or preference write from the shared queue.
+        if self.details.collector.pending or self._preference_writes:
+            event.ignore()
+            QTimer.singleShot(30, self.close)
+            return
         if self.backup_dialog is not None:
             self.backup_dialog.reject()
             if self.backup_dialog is not None:
@@ -1303,6 +1812,7 @@ class MainWindow(QMainWindow):
                     event.ignore()
                     return
             self._closing = True
+            self.chrome_drop.revoke()
             if self.import_dialog:
                 self.import_dialog.reject()
             self._busy = True
@@ -1311,18 +1821,30 @@ class MainWindow(QMainWindow):
             self.search.colors.dismiss()
             self._hide_ai()
             self.ai.tasks.shutdown()
+            self.grid.cancel_preparation()
             self.model.stop_pending_read()
             self.preview.reject()
+            if self.resources:
+                self.resources.leave()
+            if self.source_gallery:
+                self.source_gallery.clear()
             self.loading.setText("正在结束后台任务…")
             self.stack.setCurrentWidget(self.loading)
             self.centralWidget().setEnabled(False)
         pools = (
-            self.tasks.pool, self.model.tasks.pool, self.preview.tasks.pool,
-            self.search.colors.tasks.pool, self.details.tasks.pool,
+            self.tasks.pool, self.model.tasks.pool, self.preview.tasks.pool, self.preview.analysis.tasks.pool,
+            self.search.colors.tasks.pool, self.details.tasks.pool, self.grid.exports.pool,
         )
+        if self.resources:
+            pools += (self.resources.source_tasks.pool,)
+        if self.source_gallery:
+            gallery = self.source_gallery
+            pools += (gallery.model.tasks.pool, gallery.preview.tasks.pool, gallery.preview.analysis.tasks.pool)
         for pool in pools:
             pool.clear()
-        if not self.ai.tasks.idle() or any(pool.activeThreadCount() for pool in pools):
+        # The separate serialized listener queue must finish revocation, never clear it.
+        if (not self.ai.tasks.idle() or self.chrome_drop.tasks.pool.activeThreadCount()
+                or any(pool.activeThreadCount() for pool in pools)):
             event.ignore()
             QTimer.singleShot(30, self.close)
         else:

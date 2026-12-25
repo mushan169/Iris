@@ -63,6 +63,10 @@ def assert_schema(path: Path, library: Library, version: int) -> None:
             assert ("stretch_x" in columns) == ("stretch_y" in columns) == (version >= 12)
         if version >= 10:
             expected.add("import_targets")
+        if version >= 13:
+            expected.update(("palette_groups", "saved_palettes", "saved_swatches"))
+        if version >= 14:
+            expected.add("board_regions")
         assert names == expected
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -118,6 +122,14 @@ def test_open_rejects_mismatched_identity_before_migration(legacy_library: Libra
     "ALTER TABLE board_items RENAME COLUMN stretch_y TO old_stretch_y",
     "DROP TABLE import_targets",
     "ALTER TABLE import_targets RENAME COLUMN folder_id TO old_folder",
+    "DROP TABLE palette_groups",
+    "DROP TABLE saved_palettes",
+    "DROP TABLE saved_swatches",
+    "ALTER TABLE saved_palettes RENAME COLUMN group_id TO old_group",
+    "ALTER TABLE saved_swatches RENAME COLUMN position TO old_position",
+    "DROP TABLE board_regions",
+    "ALTER TABLE board_regions RENAME COLUMN left_px TO old_left",
+    "ALTER TABLE board_regions RENAME COLUMN bottom_px TO old_bottom",
 ])
 def test_invalid_schema_is_not_silently_recreated(tmp_path: Path, damage: str) -> None:
     root = LibraryService().create(tmp_path / "invalid.irislib").root
@@ -135,7 +147,8 @@ def test_invalid_schema_is_not_silently_recreated(tmp_path: Path, damage: str) -
     "step", [
         "_migrate_1_to_2", "_migrate_2_to_3", "_migrate_3_to_4", "_migrate_4_to_5",
         "_migrate_5_to_6", "_migrate_6_to_7", "_migrate_7_to_8", "_migrate_8_to_9",
-        "_migrate_9_to_10", "_migrate_10_to_11", "_migrate_11_to_12",
+        "_migrate_9_to_10", "_migrate_10_to_11", "_migrate_11_to_12", "_migrate_12_to_13",
+        "_migrate_13_to_14",
     ]
 )
 def test_failed_migration_rolls_back_and_retries_with_new_backup(
@@ -190,7 +203,7 @@ def seed_v6_vector(db: sqlite3.Connection, asset_id: UUID, timestamp: str) -> Em
     return vector
 
 
-@pytest.mark.parametrize("version", [2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+@pytest.mark.parametrize("version", range(2, database.SCHEMA_VERSION))
 def test_upgrade_preserves_imported_image_and_backup(
     legacy_library: Library, tmp_path: Path, version: int
 ) -> None:
@@ -260,6 +273,11 @@ def test_upgrade_preserves_imported_image_and_backup(
             database._migrate_9_to_10(db)
         if version >= 11:
             database._migrate_10_to_11(db)
+        if version >= 12:
+            database._migrate_11_to_12(db)
+        if version >= 13:
+            database._migrate_12_to_13(db)
+            db.execute("UPDATE board_items SET stretch_x = -1.25, stretch_y = 2.0")
 
     library = LibraryService().open(root)
     assert_schema(root / "library.db", library, database.SCHEMA_VERSION)
@@ -267,8 +285,10 @@ def test_upgrade_preserves_imported_image_and_backup(
         hashes = db.execute("SELECT asset_id, algorithm, digest FROM asset_hashes").fetchall()
         assert hashes == ([(str(asset_id), "test-v1", bytes(range(8)))] if version >= 8 else [])
         assert not db.execute("SELECT 1 FROM smart_folders LIMIT 1").fetchall()
+        assert not db.execute("SELECT 1 FROM board_regions LIMIT 1").fetchall()
     if version >= 9:
-        item = BoardItem(item_id, asset_id, -2, 7, 1.75, -33, 0, stretch_x=1.0, stretch_y=1.0)
+        item = BoardItem(item_id, asset_id, -2, 7, 1.75, -33, 0,
+                         stretch_x=-1.25 if version >= 13 else 1.0, stretch_y=2.0 if version >= 13 else 1.0)
         assert BoardService(library).get(board_id) == Board(board_id, "光影", 3, (item,))
     else:
         assert BoardService(library).list_boards() == ()

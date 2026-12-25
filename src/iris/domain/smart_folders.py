@@ -35,10 +35,13 @@ class SmartFolder:
             raise LibraryError("智能文件夹名称含有无效字符。")
         if not isinstance(self.query, AssetQuery) or (not self.query.active and self.folder_id is None):
             raise LibraryError("请先设置筛选条件或选择一个普通文件夹。")
+        if self.query.color_ranges:
+            raise LibraryError("智能文件夹暂不支持保存多色筛选条件。")
         for value in (self.query.text, self.query.tag):
             if value and any(category(c) == "Cs" for c in value):
                 raise LibraryError("筛选条件含有无效字符。")
-        return replace(self, name=name)
+        # The desktop's current browsing scope is not part of the saved rule.
+        return replace(self, name=name, query=replace(self.query, include_subfolders=False))
 
 
 class SmartFolderRepository(Protocol):

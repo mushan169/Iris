@@ -1,5 +1,6 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -9,7 +10,8 @@ from PIL import Image
 from iris.domain.library import Library, LibraryError
 from iris.infrastructure.database.library import transaction
 from iris.services import (
-    AssetService, FolderService, ImportService, LibraryService, MetadataPatch, MetadataService,
+    AssetQuery, AssetService, FolderService, ImportService, LibraryService, MetadataPatch,
+    MetadataService, TrashService,
 )
 
 
@@ -29,6 +31,47 @@ def ids(library: Library) -> tuple[UUID, ...]:
     assets = AssetService(library).list_assets(order="name")
     assert assets.total == 3
     return tuple(asset.id for asset in assets.items)
+
+
+def test_same_display_name_keeps_each_original_and_its_own_metadata(
+    library: Library, ids: tuple[UUID, ...], tmp_path: Path,
+) -> None:
+    assets = AssetService(library)
+    before = assets.get_assets(ids[:2])
+    name = "@sspqdn ててて.png"
+    MetadataService(library).update(ids[:1], MetadataPatch(note="第一张"))
+    for asset in before:
+        assets.rename(asset.id, name)
+
+    reopened = LibraryService().open(library.root)
+    matches = AssetService(reopened).list_assets(query=AssetQuery(field="name", text=name))
+    assert {item.id for item in matches.items} == set(ids[:2])
+    for asset in before:
+        saved = AssetService(reopened).get_asset(asset.id)
+        assert saved == replace(asset, image=replace(asset.image, name=name))
+        source = tmp_path / "source" / asset.image.name
+        assert (reopened.root / asset.image.relative_path).read_bytes() == source.read_bytes()
+    assert MetadataService(reopened).summary(ids[0]).note == "第一张"
+    assert MetadataService(reopened).summary(ids[1]).note == ""
+
+
+def test_display_name_rejects_paths_and_unavailable_assets(
+    library: Library, ids: tuple[UUID, ...], tmp_path: Path,
+) -> None:
+    assets = AssetService(library)
+    for invalid in ("   ", "../other.png", r"C:\other.png", "a\nb.png"):
+        with pytest.raises(LibraryError):
+            assets.rename(ids[0], invalid)
+    assert assets.get_asset(ids[0]).image.name == "0.png"
+
+    source = tmp_path / "pending.png"
+    Image.new("RGB", (36, 48)).save(source)
+    pending = assets.prepare_import(source).operation
+    TrashService(library).move_to_trash([ids[0]])
+    for key in (ids[0], pending.asset.id, uuid4()):
+        with pytest.raises(LibraryError):
+            assets.rename(key, "改名.png")
+    assert assets.get_asset(ids[0], trashed=True).image.name == "0.png"
 
 
 def test_user_fields_survive_duplicate_import_reopen_and_move(

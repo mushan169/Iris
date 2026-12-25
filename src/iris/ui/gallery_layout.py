@@ -8,7 +8,9 @@ GAP = 12
 CAPTION = 46
 
 
-def gallery_sizes(dimensions: Iterable[tuple[int, int]], width: int, target: int) -> list[QSize]:
+def gallery_sizes(
+    dimensions: Iterable[tuple[int, int]], width: int, target: int, *, caption: int = CAPTION,
+) -> list[QSize]:
     """Return Qt item sizes, including gutters. Only image dimensions are needed."""
     cells: list[QSize] = []
     ratios: list[float] = []
@@ -21,7 +23,7 @@ def gallery_sizes(dimensions: Iterable[tuple[int, int]], width: int, target: int
         height = available / total
         if last and height > target * 1.12:
             height = target
-        row_height = round(min(target * 1.4, max(38, height))) + GAP + CAPTION
+        row_height = round(min(target * 1.4, max(38, height))) + GAP + caption
         position = 0.0
         for ratio in ratios:
             end = position + ratio * height

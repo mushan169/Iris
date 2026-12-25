@@ -1,6 +1,8 @@
 """Paged visible assets, with thumbnail requests driven by painting."""
 
 from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from uuid import UUID
 
@@ -25,6 +27,7 @@ class AssetModel(QAbstractListModel):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.library: Library | None = None
+        self._page_reader: Callable[[int], AssetPage] | None = None
         self.folder_id: UUID | None = None
         self.query = AssetQuery()
         self.trashed = False
@@ -36,6 +39,7 @@ class AssetModel(QAbstractListModel):
         self.order: AssetOrder = "newest"
         self.size: ThumbnailSize = "small"
         self.total = 0
+        self.pending_colors: int | None = None
         self.paging_paused = False
         self._items: list[Asset] = []
         self._rotated: set[int] = set()
@@ -51,15 +55,17 @@ class AssetModel(QAbstractListModel):
         self.tasks.finished.connect(self._receive, Qt.ConnectionType.QueuedConnection)
 
     def load(
-        self, library: Library, order: AssetOrder = "newest", folder_id: UUID | None = None,
+        self, library: Library | None, order: AssetOrder = "newest", folder_id: UUID | None = None,
         query: AssetQuery = AssetQuery(), *, defer: bool = False, trashed: bool = False,
         ranking: tuple[tuple[Asset, float], ...] | None = None,
+        page_reader: Callable[[int], AssetPage] | None = None,
     ) -> None:
         self.beginResetModel()
         self._delay.stop()
         self._revision += 1
         self.tasks.pool.clear()
         self.library, self.order = library, order
+        self._page_reader = page_reader
         self.folder_id = folder_id
         self.query = query
         self.trashed = trashed
@@ -68,6 +74,7 @@ class AssetModel(QAbstractListModel):
         self._items = [asset for asset, _ in ranking or ()]
         self._scores = tuple(score for _, score in ranking or ())
         self.total = len(self._items)
+        self.pending_colors = None
         self._loading = False
         self._clear_images()
         self.endResetModel()
@@ -116,18 +123,27 @@ class AssetModel(QAbstractListModel):
         if self._items and self.rowCount() >= self.total:
             return
         self._loading = True
-        self.tasks.start(
-            (self._revision, None, None),
-            partial(
+        if self._page_reader is not None:
+            work = partial(self._page_reader, self.rowCount())
+        else:
+            work = partial(
                 AssetService(self.library).list_assets, order=self.order,
                 offset=self.rowCount(), folder_id=self.folder_id, query=self.query,
                 trashed=self.trashed,
-            ),
-            priority=1,
-        )
+            )
+        self.tasks.start((self._revision, None, None), work, priority=1)
 
     def asset(self, row: int) -> Asset:
         return self._items[row]
+
+    def display_rename(self, asset_id: UUID, name: str) -> None:
+        """Reflect a completed rename without discarding the current page or its pixmaps."""
+        for row, asset in enumerate(self._items):
+            if asset.id == asset_id:
+                self._items[row] = replace(asset, image=replace(asset.image, name=name))
+                index = self.index(row)
+                self.dataChanged.emit(index, index, [Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole])
+                break
 
     def display_size(self, row: int) -> tuple[int, int]:
         image = self._items[row].image
@@ -147,6 +163,8 @@ class AssetModel(QAbstractListModel):
             detail = self._errors.get(row, f"{info.format}   {width} × {height}")
             if self.ranked:
                 detail += f"\n相似度  {self._scores[row]:.4f}"
+            for i, swatch in enumerate(self.asset(row).matched_colors, 1):
+                detail += f"\n命中 {i}    {swatch.hex}    {swatch.weight:.2%}"
             return f"{info.name}\n{detail}"
         if role == Qt.ItemDataRole.UserRole:
             return self._errors.get(row)
@@ -180,6 +198,7 @@ class AssetModel(QAbstractListModel):
                 self.failed.emit(error)
                 return
             self.total = value.total
+            self.pending_colors = value.pending if self.query.color_ranges else None
             if value.items:
                 first = self.rowCount()
                 self.beginInsertRows(QModelIndex(), first, first + len(value.items) - 1)

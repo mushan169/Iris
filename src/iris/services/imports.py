@@ -8,7 +8,7 @@ from threading import Event
 from typing import Literal
 from uuid import UUID
 
-from iris.domain.assets import Asset, ImportOperation, InvalidImageError, TrashedAssetError
+from iris.domain.assets import Asset, ImportCredit, ImportOperation, InvalidImageError, TrashedAssetError
 from iris.domain.folders import MissingFolderError
 from iris.domain.library import Library, LibraryError
 from iris.domain.trash import TrashRepository
@@ -56,6 +56,7 @@ class ImportResult:
     operation: ImportOperation | None = None
     error: str | None = None
     assignment: Literal["added", "existing", "unassigned"] | None = None
+    credit: Literal["saved", "preserved", "failed"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,11 +147,13 @@ class ImportService:
 
     def _decide(
         self, path: Path, operation: ImportOperation, folder_id: UUID | None, stop: Event,
+        credit: ImportCredit,
     ) -> ImportResult:
         # Never hold the library lock or a transaction while waiting for a person.
         assert self._resolve_duplicate is not None
         folders = FolderService(self._library)
-        match = DuplicateMatch(operation.asset, path.name, folder_id, folders.memberships(operation.asset.id))
+        incoming = credit.named(operation.asset.image).name if credit.name else path.name
+        match = DuplicateMatch(operation.asset, incoming, folder_id, folders.memberships(operation.asset.id))
         choice = self._resolve_duplicate(match)
         if choice == "cancel" or stop.is_set():
             stop.set()
@@ -167,7 +170,9 @@ class ImportService:
                 return ImportResult(path, "cancelled")
             if path.is_symlink() or path.resolve().is_relative_to(self._library.root):
                 return ImportResult(path, "failed", error="invalid_source")
-            confirmed = self._assets.confirm_duplicate(path, operation, folder_id, copy=choice == "copy")
+            confirmed = self._assets.confirm_duplicate(
+                path, operation, folder_id, copy=choice == "copy", credit=credit,
+            )
             if choice == "copy":
                 return self._transfer(path, confirmed, stop)
             if stop.is_set():
@@ -188,6 +193,7 @@ class ImportService:
 
     def import_file(
         self, source: str | Path, *, folder_id: UUID | None = None, cancel: Event | None = None,
+        credit: ImportCredit = ImportCredit(),
     ) -> ImportResult:
         path = Path(source).absolute()
         stop = cancel if cancel is not None else Event()
@@ -206,8 +212,11 @@ class ImportService:
             with import_access(self._library):
                 if stop.is_set():
                     return ImportResult(path, "cancelled")
-                if self._resolve_duplicate:
-                    reservation = self._assets.prepare_import(path, folder_id=folder_id, include_trash=True)
+                if self._resolve_duplicate or credit != ImportCredit():
+                    reservation = self._assets.prepare_import(
+                        path, folder_id=folder_id, include_trash=self._resolve_duplicate is not None,
+                        credit=credit,
+                    )
                 else:
                     reservation = self._assets.prepare_import(path, folder_id=folder_id)
                 operation = reservation.operation
@@ -221,7 +230,7 @@ class ImportService:
                     if folder_id:
                         return self._reuse(path, operation, folder_id)
                     return ImportResult(path, "duplicate", operation)
-            return self._decide(path, operation, folder_id, stop)
+            return self._decide(path, operation, folder_id, stop, credit)
         except InvalidImageError:
             return ImportResult(path, "failed", error="invalid_image")
         except TrashedAssetError:

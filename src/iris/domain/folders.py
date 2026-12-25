@@ -1,6 +1,6 @@
 """Virtual folders are library metadata, independent of paths on disk."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 from unicodedata import normalize
 from uuid import UUID
@@ -18,6 +18,7 @@ class Folder:
     parent_id: UUID | None
     name: str
     asset_count: int = 0
+    subtree_count: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

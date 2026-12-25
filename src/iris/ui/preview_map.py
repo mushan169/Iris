@@ -12,6 +12,7 @@ class PreviewMap(QWidget):
     def __init__(self, canvas: QGraphicsView) -> None:
         super().__init__(canvas.viewport())
         self.canvas = canvas
+        self.at_top = False
         self._thumbnail = QPixmap()
         self._key: tuple[int, int, int] | None = None
         self._projection = QTransform()
@@ -52,8 +53,8 @@ class PreviewMap(QWidget):
         width, height = max(1, round(bounds.width() * factor)), max(1, round(bounds.height() * factor))
         pad = self._PADDING
         self.resize(width + 2 * pad, height + 2 * pad)
-        self.move(viewport.width() - self.width() - self._MARGIN,
-                  viewport.height() - self.height() - self._MARGIN)
+        top = self._MARGIN if self.at_top else viewport.height() - self.height() - self._MARGIN
+        self.move(viewport.width() - self.width() - self._MARGIN, top)
         self._projection = QTransform().translate(pad, pad).scale(width / bounds.width(), height / bounds.height())
         self._projection.translate(-bounds.left(), -bounds.top())
         visible = self.canvas.viewportTransform().inverted()[0].mapRect(QRectF(viewport))

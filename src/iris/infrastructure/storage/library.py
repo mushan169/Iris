@@ -10,8 +10,12 @@ from pathlib import Path
 from time import monotonic, sleep
 from uuid import UUID
 
-from iris.domain.library import Library, LibraryError
-from iris.infrastructure.database.library import initial_database, verify_database
+from iris.domain.backup import BackupTask
+from iris.domain.library import Library, LibraryError, LibraryUpgrade
+from iris.infrastructure.database.backup import pending_files
+from iris.infrastructure.database.library import (
+    SCHEMA_VERSION, initial_database, inspect_database, transaction, upgrade_database, verify_database,
+)
 
 DIRECTORIES = (
     "assets",
@@ -224,14 +228,59 @@ class LocalLibraryStore:
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise LibraryError("创建素材库失败，请检查目录、写入权限和磁盘空间。") from exc
 
-    def load(self, root: Path) -> Library:
+    @contextmanager
+    def _access(self, root: Path) -> Iterator[tuple[Library, bytes]]:
         try:
-            with library_access(root) as library:
+            with locked_library(root) as (library, identity):
                 # A removable drive letter may now point at another library.
                 # Compare under the manifest lock before any database migration.
                 if self._expected_id is not None and self._expected_id != library.id:
                     raise LibraryError("原路径下的素材库已更换。")
-                verify_database(root / "library.db", library.id)
-                return library
+                yield library, identity
         except (OSError, ValueError, sqlite3.Error) as exc:
             raise LibraryError("无法读取素材库，请检查文件完整性和读取权限。") from exc
+
+    def load(self, root: Path) -> Library:
+        with self._access(root) as (library, _):
+            verify_database(root / "library.db", library.id)
+            return library
+
+    def inspect(self, root: Path) -> Library | LibraryUpgrade:
+        """Check a desktop selection without migrating or starting any recovery."""
+        with self._access(root) as (library, _):
+            path = root / "library.db"
+            version = inspect_database(path, library.id)
+            if version == SCHEMA_VERSION:
+                return library
+            with transaction(path, write=False) as db:
+                return LibraryUpgrade(library, version, SCHEMA_VERSION, not pending_files(db, version))
+
+    def upgrade(self, confirmed: LibraryUpgrade, backup: Path | None, task: BackupTask) -> Library:
+        """Keep the source locked from revalidation through optional backup and migration."""
+        from iris.infrastructure.storage.backup import LocalBackupStore
+
+        library = confirmed.library
+        path = library.root / "library.db"
+        try:
+            with (
+                import_access(library, wait=False), encoding_access(library),
+                self._access(library.root) as (current, identity),
+            ):
+                version = inspect_database(path, current.id)
+                if (
+                    current != library or confirmed.target_version != SCHEMA_VERSION
+                    or confirmed.source_version != version or version == SCHEMA_VERSION
+                ):
+                    raise LibraryError("素材库或数据库版本已变化，请重新打开确认。")
+                if backup is not None:
+                    task.progress("正在准备升级前备份")
+                    copies = LocalBackupStore()
+                    report = copies.create_locked(current, identity, backup, task, version)
+                    if report.schema_version != version or copies.read(backup, None, task) != report:
+                        raise LibraryError("升级前备份与素材库不一致，已取消升级。")
+                # Last cancellation checkpoint. Finish the atomic migration once it begins.
+                task.progress("正在升级素材库")
+                upgrade_database(path, current.id, version)
+                return current
+        except OSError as exc:
+            raise LibraryError("无法锁定素材库，请检查文件完整性和读取权限。") from exc
